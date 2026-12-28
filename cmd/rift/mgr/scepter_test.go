@@ -963,7 +963,7 @@ func TestScepterFleetSelectionAndDials(t *testing.T) {
 		t.Errorf("state.get dials = %d, want 2 (one per pair, fetched once on entry):\n%s", calls, out)
 	}
 	// the redraw after the move highlights row b — the selection survived the loop
-	if n := strings.Count(out, "▎ [2]  b"); n != 1 {
+	if n := strings.Count(out, "▸ [2]  b"); n != 1 {
 		t.Errorf("the moved-to row must stay highlighted (%d hits):\n%s", n, out)
 	}
 }

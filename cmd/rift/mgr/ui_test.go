@@ -58,7 +58,7 @@ func TestChooseDrawsSelection(t *testing.T) {
 	if a, b := p2NewKey(), p2NewKey(); len(a) != 40 || a == b {
 		t.Errorf("p2NewKey not a fresh 40-char key: %q %q", a, b)
 	}
-	if !strings.Contains(out, "  ▎ [2]  Bee   second") || !strings.Contains(out, "    1   A     first") || !strings.Contains(out, "⏎ open") {
+	if !strings.Contains(out, "▸ [2]  Bee   second") || !strings.Contains(out, "   1   A     first") || !strings.Contains(out, "⏎ open") {
 		t.Errorf("selection drawing wrong:\n%s", out)
 	}
 }
@@ -74,7 +74,7 @@ func TestGradAndSpark(t *testing.T) {
 	InitColor(true, 24)
 	defer InitColor(false, 8)
 	g := Grad("ab", 2)
-	if !strings.HasPrefix(g, "\x1b[38;2;139;124;255ma") || !strings.Contains(g, "\x1b[38;2;200;244;54mb") {
+	if !strings.HasPrefix(g, "\x1b[38;2;139;124;255ma") || !strings.Contains(g, "\x1b[38;2;56;189;248mb") {
 		t.Errorf("gradient ends wrong: %q", g)
 	}
 	if StripANSI(Grad("█ █", 3)) != "█ █" {

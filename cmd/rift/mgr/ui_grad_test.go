@@ -41,7 +41,7 @@ func TestGradBarTiers(t *testing.T) {
 	InitColor(true, 24)
 	// full fill: the ramp spans the fill, turquoise to saffron
 	g := GradBar(10, 10, 3)
-	mid := "\x1b[38;2;196;212;242m" // gradAt(0.5) ice silver
+	mid := "\x1b[38;2;96;165;250m" // gradAt(0.5) periwinkle blue
 	if g != CYN+"▰"+mid+"▰"+SAF+"▰"+RST {
 		t.Errorf("tier 24 full fill = %q", g)
 	}
@@ -54,7 +54,7 @@ func TestGradBarTiers(t *testing.T) {
 	}
 	InitColor(true, 256)
 	g = GradBar(10, 10, 3)
-	if !strings.Contains(g, "\x1b[38;5;191m") { // to256(chartreuse-lime)
+	if !strings.Contains(g, "\x1b[38;5;81m") { // to256(sky cyan)
 		t.Errorf("tier 256 ramp end missing: %q", g)
 	}
 	if rlen(g) != 3 {
@@ -104,7 +104,7 @@ func TestGradRowsSheen(t *testing.T) {
 	if !strings.HasPrefix(g[0], top) || !strings.HasPrefix(g[1], full) {
 		t.Errorf("sheen shading wrong: %q / %q", g[0], g[1])
 	}
-	if !strings.Contains(g[0], "\x1b[38;2;172;210;46m") { // chartreuse-lime * 0.86
+	if !strings.Contains(g[0], "\x1b[38;2;48;163;213m") { // sky cyan * 0.86
 		t.Errorf("top row must still reach the lime end: %q", g[0])
 	}
 	if StripANSI(g[0]) != "███" || StripANSI(g[1]) != "███" {
@@ -122,10 +122,10 @@ func TestBannerTruecolor(t *testing.T) {
 	if !strings.Contains(out, "\x1b[38;2;120;107;219m") {
 		t.Errorf("banner top-row sheen missing:\n%q", out)
 	}
-	if !strings.Contains(out, "\x1b[38;2;172;210;46m▀") { // top row right edge of T hits shaded lime
-		t.Errorf("banner top-row lime missing:\n%q", out)
+	if !strings.Contains(out, "\x1b[38;2;48;163;213m━") { // top row right edge of T hits shaded cyan
+		t.Errorf("banner top-row cyan missing:\n%q", out)
 	}
-	if !strings.Contains(out, "\x1b[38;2;200;241;75m▀") { // bottom row stem of T hits full-strength lime ramp
-		t.Errorf("banner bottom-row lime missing:\n%q", out)
+	if !strings.Contains(out, "\x1b[38;2;65;184;249m╹") { // bottom row stem of T hits full-strength cyan ramp
+		t.Errorf("banner bottom-row cyan missing:\n%q", out)
 	}
 }

@@ -45,7 +45,7 @@ func TestBannerNarrowFallback(t *testing.T) {
 	t.Setenv("COLUMNS", "40")
 	InitColor(false, 8)
 	out := capture(t, func() { Banner(false) })
-	if !strings.Contains(out, "◈ Rift") || strings.Contains(out, "█") {
+	if !strings.Contains(out, "◈ Rift") || strings.Contains(out, "┏━━┓") {
 		t.Errorf("narrow fallback wrong:\n%s", out)
 	}
 }
@@ -75,7 +75,7 @@ func TestRenderSubpageHeader(t *testing.T) {
 	t.Setenv("COLUMNS", "100")
 	InitColor(false, 8)
 	out := capture(t, func() { Page("Update", "from GitHub") })
-	if !strings.Contains(out, "  Update  · from GitHub") {
+	if !strings.Contains(out, "  ◈ Update  · from GitHub") {
 		t.Errorf("subpage header wrong:\n%s", out)
 	}
 }

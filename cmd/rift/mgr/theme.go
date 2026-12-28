@@ -48,14 +48,14 @@ func InitColor(useColor bool, ncol int) {
 	case 24:
 		ColorTier = 24
 		CYN, GRN, YEL, RED = "\x1b[38;2;139;124;255m", "\x1b[38;2;52;211;153m", "\x1b[38;2;245;158;11m", "\x1b[38;2;244;63;94m"
-		GRY, SAF, ACCBG = "\x1b[38;2;107;117;134m", "\x1b[38;2;200;244;54m", "\x1b[48;2;24;22;44m"
+		GRY, SAF, ACCBG = "\x1b[38;2;107;117;134m", "\x1b[38;2;56;189;248m", "\x1b[48;2;24;24;46m"
 	case 256:
 		ColorTier = 256
 		CYN, GRN, YEL, RED = "\x1b[38;5;141m", "\x1b[38;5;78m", "\x1b[38;5;214m", "\x1b[38;5;203m"
-		GRY, SAF, ACCBG = "\x1b[90m", "\x1b[38;5;190m", "\x1b[48;5;236m"
+		GRY, SAF, ACCBG = "\x1b[90m", "\x1b[38;5;81m", "\x1b[48;5;236m"
 	default:
 		ColorTier = 8
-		CYN, GRN, YEL, RED, GRY, SAF, ACCBG = "\x1b[36m", "\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[90m", "\x1b[33m", ""
+		CYN, GRN, YEL, RED, GRY, SAF, ACCBG = "\x1b[36m", "\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[90m", "\x1b[36m", ""
 	}
 }
 

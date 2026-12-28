@@ -25,7 +25,7 @@ var SAF string
 
 type rgb struct{ r, g, b int }
 
-var gradStops = []rgb{{0x8b, 0x7c, 0xff}, {0xc4, 0xd4, 0xf2}, {0xc8, 0xf4, 0x36}}
+var gradStops = []rgb{{0x8b, 0x7c, 0xff}, {0x60, 0xa5, 0xfa}, {0x38, 0xbd, 0xf8}}
 
 // Marks: four only. ✓ done, ! needs attention, ✗ failed, ? a question.
 const (
@@ -127,12 +127,12 @@ func Grad(s string, width int) string {
 
 // ---- wordmark ----
 
-// Wordmark returns the lightweight three-row Rift Split-Prism mark (exact 20 runes per row).
+// Wordmark returns Rift's crisp three-row architectural geometric wordmark (exact 22 runes per row).
 func Wordmark() [3]string {
 	return [3]string{
-		"◢◤  █▀▄  █  █▀▀  ▀█▀",
-		"◥◣  █▀▄  █  █▀    █ ",
-		"    ▀ ▀  ▀  ▀     ▀ ",
+		"┏━━┓  ━┳━  ┏━━╸  ━━┳━━",
+		"┣━┳┛   ┃   ┣━╸     ┃  ",
+		"╹ ┗━  ━┻━  ╹       ╹  ",
 	}
 }
 
@@ -164,25 +164,30 @@ func Frame(buf *bytes.Buffer) {
 	fmt.Fprint(Stdout, "\x1b[H"+s+"\x1b[J")
 }
 
-// Title prints a subpage heading: bold title, dim meta, blank line.
+// Title prints a sleek subpage heading with a diamond accent and subtle rule.
 func Title(w io.Writer, title, meta string) {
 	fmt.Fprintln(w)
 	if meta != "" {
-		fmt.Fprintf(w, "  %s%s%s  %s· %s%s\n\n", BOLD, title, RST, GRY, meta, RST)
-		return
+		fmt.Fprintf(w, "  %s◈%s %s%s%s  %s· %s%s\n", CYN, RST, BOLD, title, RST, GRY, meta, RST)
+	} else {
+		fmt.Fprintf(w, "  %s◈%s %s%s%s\n", CYN, RST, BOLD, title, RST)
 	}
-	fmt.Fprintf(w, "  %s%s%s\n\n", BOLD, title, RST)
+	fmt.Fprintf(w, "  %s%s%s\n\n", GRY, Rep("─", uiW()), RST)
 }
 
-// Keys prints the crisp key legend at the bottom of a screen: pairs of key, label.
+// Keys prints the crisp pill-style key legend at the bottom of a screen: pairs of key, label.
 func Keys(w io.Writer, pairs ...string) {
 	var parts []string
 	for i := 0; i+1 < len(pairs); i += 2 {
-		parts = append(parts, CYN+pairs[i]+RST+" "+GRY+pairs[i+1]+RST)
+		if ColorTier > 0 {
+			parts = append(parts, CYN+"["+pairs[i]+"]"+RST+" "+GRY+pairs[i+1]+RST)
+		} else {
+			parts = append(parts, pairs[i]+" "+pairs[i+1])
+		}
 	}
 	sep := "   "
 	if ColorTier > 0 {
-		sep = GRY + "  ·  " + RST
+		sep = "  "
 	}
 	fmt.Fprintf(w, "\n  %s\n", strings.Join(parts, sep))
 }
@@ -289,40 +294,79 @@ func drawItems(w io.Writer, items []Item, sel int) {
 			lw = n
 		}
 	}
-	width := uiW()
 	anyKey := false
 	for i := range items {
 		anyKey = anyKey || itemKey(items, i) != ""
 	}
+	type rowData struct {
+		plain string
+		sel   bool
+		hk    string
+		hkSel string
+		label string
+		desc  string
+		pad   string
+		off   bool
+		rawW  int
+	}
+	rows := make([]rowData, len(items))
+	inner := uiW() - 2
+	maxRow := 0
 	for i, it := range items {
-		pad := rep(" ", lw-rlen(it.Label)+3)
+		pad := ""
+		if it.Desc != "" {
+			pad = rep(" ", lw-rlen(it.Label)+3)
+		}
 		k := itemKey(items, i)
 		hk := ""
 		hkSel := ""
 		if k != "" {
-			hk = k + "   "
+			hk = " " + k + "   "
 			hkSel = "[" + k + "]  "
-		} else if anyKey { // a keyless row (gre, ipip after 1-9) keeps the label column
-			hk = "    "
+		} else if anyKey {
+			hk = "     "
 			hkSel = "     "
 		}
-		if i == sel {
-			row := " " + CYN + "▎" + RST + " " + CYN + hkSel + RST + BOLD + it.Label + RST + pad + GRY + it.Desc + RST
-			if n := width - rlen(row); n > 0 {
+		rw := 2 + rlen(hkSel) + rlen(it.Label) + len(pad) + rlen(it.Desc)
+		if rw > maxRow {
+			maxRow = rw
+		}
+		rows[i] = rowData{sel: i == sel, hk: hk, hkSel: hkSel, label: it.Label, desc: it.Desc, pad: pad, off: it.Off, rawW: rw}
+	}
+	if need := maxRow + 2; need > inner {
+		inner = need
+	}
+	fmt.Fprintf(w, "  %s╭%s╮%s\n", GRY, Rep("─", inner), RST)
+	contentW := inner - 2
+	for _, rd := range rows {
+		if rd.sel {
+			row := CYN + "▸ " + rd.hkSel + RST + BOLD + rd.label + RST + rd.pad + GRY + rd.desc + RST
+			if rlen(row) > contentW {
+				row = panelFit(row, contentW)
+			}
+			if n := contentW - rlen(row); n > 0 {
 				row += rep(" ", n)
 			}
 			if ACCBG != "" {
 				row = ACCBG + strings.ReplaceAll(row, RST, RST+ACCBG) + RST
 			}
-			fmt.Fprintf(w, " %s\n", row)
+			fmt.Fprintf(w, "  %s│%s %s %s│%s\n", GRY, RST, row, GRY, RST)
 			continue
 		}
-		lab := BOLD + it.Label + RST
-		if it.Off {
-			lab = GRY + it.Label + RST
+		lab := BOLD + rd.label + RST
+		if rd.off {
+			lab = GRY + rd.label + RST
 		}
-		fmt.Fprintf(w, "    %s%s%s%s%s%s%s%s\n", GRY, hk, RST, lab, pad, GRY, it.Desc, RST)
+		row := "  " + GRY + rd.hk + RST + lab + rd.pad + GRY + rd.desc + RST
+		if rlen(row) > contentW {
+			row = panelFit(row, contentW)
+		}
+		if n := contentW - rlen(row); n > 0 {
+			row += rep(" ", n)
+		}
+		fmt.Fprintf(w, "  %s│%s %s %s│%s\n", GRY, RST, row, GRY, RST)
 	}
+	fmt.Fprintf(w, "  %s╰%s╯%s\n", GRY, Rep("─", inner), RST)
 }
 
 // itemKey is the key that picks items[i] in Choose: its one-key hotkey, else its

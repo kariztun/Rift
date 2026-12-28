@@ -120,57 +120,55 @@ die()  { cur_show; err "$*"; exit 1; }
 hr()   { box_w; printf '  %s%s%s\n' "$GRY" "$(rep ─ "$BOXW")" "$RST"; }
 key_label() { printf '%s[%s]%s' "$CYN" "$1" "$RST"; }
 
-# Signature mark: 4-col Split-Prism + compact 16-col RIFT logotype
-RIFT_KITE=(
-  '◢◤'
-  '◥◣'
-  '  '
-)
+# Signature mark: 22-col architectural RIFT wordmark inside a rounded obsidian card
 RIFT_WORD=(
-  '█▀▄  █  █▀▀  ▀█▀'
-  '█▀▄  █  █▀    █ '
-  '▀ ▀  ▀  ▀     ▀ '
+  '┏━━┓  ━┳━  ┏━━╸  ━━┳━━'
+  '┣━┳┛   ┃   ┣━╸     ┃  '
+  '╹ ┗━  ━┻━  ╹       ╹  '
 )
 META_TELEGRAM='@kariztun'
 
-banner_frame() { # k0 k1 k2 wcol show_side side_gap clr
-  local k=("$1" "$2" "$3") wc=$4 show_side=$5 gap=$6 clr=${7:-0} i sp pfx=''
+banner_frame() { # wc show_side clr
+  local wc=$1 show_side=$2 clr=${3:-0} i pfx='' w=74 inner=72
   local side=("Rift · Spatial Tunnel Engine" "github.com/kariztun/rift" "t.me/${META_TELEGRAM#@}")
-  sp=$(rep ' ' "$gap")
   [ "$clr" = 1 ] && pfx=$'\r\e[K'
-  for i in 0 1 2; do
-    if [ "$show_side" = 1 ]; then
-      printf '%s  %s%s%s  %s%s%s%s%s%s%s\n' "$pfx" \
-        "$CYN" "${k[$i]}" "$RST" "$wc" "${RIFT_WORD[$i]}" "$RST" "$sp" "$GRY" "${side[$i]}" "$RST"
-    else
-      printf '%s  %s%s%s  %s%s%s\n' "$pfx" \
-        "$CYN" "${k[$i]}" "$RST" "$wc" "${RIFT_WORD[$i]}" "$RST"
-    fi
-  done
+  if [ "$show_side" = 1 ]; then
+    printf '%s  %s╭%s╮%s\n' "$pfx" "$GRY" "$(rep ─ "$inner")" "$RST"
+    for i in 0 1 2; do
+      local sl=${side[$i]}
+      local pad=$((inner - 2 - 22 - 5 - ${#sl}))
+      [ "$pad" -lt 1 ] && pad=1
+      printf '%s  %s│%s  %s%s%s  %s│%s  %s%s%s%s%s│%s\n' "$pfx" \
+        "$GRY" "$RST" "$wc" "${RIFT_WORD[$i]}" "$RST" "$GRY" "$RST" \
+        "$GRY" "$sl" "$RST" "$(rep ' ' "$pad")" "$GRY" "$RST"
+    done
+    printf '%s  %s╰%s╯%s\n' "$pfx" "$GRY" "$(rep ─ "$inner")" "$RST"
+  else
+    for i in 0 1 2; do
+      printf '%s  %s%s%s\n' "$pfx" "$wc" "${RIFT_WORD[$i]}" "$RST"
+    done
+  fi
 }
 
-banner() { # [1 = snappy prism reveal] : adapts to >=64, 44-63, and <44 cols
-  local anim=${1:-0} show_side=0 gap=4
+banner() { # [1 = snappy reveal] : adapts to >=78, 56-77, and <56 cols
+  local anim=${1:-0} show_side=0
   term_cols
   if [ "$TERM_COLS" -lt 44 ]; then
     printf '  %s◈%s %sRift%s %s· %s%s\n' "$CYN" "$RST" "$BOLD" "$RST" "$GRY" "github.com/kariztun/rift" "$RST"
     return 0
   fi
-  if [ "$TERM_COLS" -ge 64 ]; then show_side=1; gap=4; fi
+  if [ "$TERM_COLS" -ge 78 ]; then show_side=1; fi
 
-  if [ "$anim" = 1 ]; then
+  if [ "$anim" = 1 ] && [ "$show_side" = 0 ]; then
     cur_hide
-    banner_frame '▸ ' '  ' '  ' "$GRY" 0 "$gap" 1
+    banner_frame "$GRY" 0 1
     sleep 0.06
     printf '\e[3A'
-    banner_frame '◢ ' '◥ ' '  ' "$BOLD" 0 "$gap" 1
-    sleep 0.06
-    printf '\e[3A'
-    banner_frame "${RIFT_KITE[0]}" "${RIFT_KITE[1]}" "${RIFT_KITE[2]}" "$BOLD" "$show_side" "$gap" 1
+    banner_frame "$CYN" 0 1
     sleep 0.06
     cur_show
   else
-    banner_frame "${RIFT_KITE[0]}" "${RIFT_KITE[1]}" "${RIFT_KITE[2]}" "$BOLD" "$show_side" "$gap" 0
+    banner_frame "$CYN" "$show_side" 0
   fi
   [ "$show_side" = 1 ] || printf '  %sSpatial Tunnel Engine · github.com/kariztun/rift%s\n' "$GRY" "$RST"
   return 0

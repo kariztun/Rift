@@ -6,6 +6,7 @@ package mgr
 // stale_tunnels, heal_enable/disable and boost_*.
 
 import (
+	"bytes"
 	crand "crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -351,31 +352,31 @@ func tunnelRow(n string, ti *tunnelInfo, wide bool) string {
 	if live && ti.RTT > 0 {
 		rtt = fmt.Sprintf("%.0f ms", ti.RTT)
 	}
-	row := padR(BOLD+trunc(n, 14)+RST, 15)
+	row := padR(BOLD+trunc(n, 13)+RST, 14)
 	if wide {
-		row += padR(GRY+trunc(carrierText(n), 17)+RST, 18)
+		row += padR(GRY+trunc(carrierText(n), 15)+RST, 16)
 	}
-	row += padR(stateText(n, ti), 15) + padL(rate(down), 11) + padL(rate(up), 11) + padL(rtt, 8) + padL(loadText(n, ti), 7)
+	row += padR(stateText(n, ti), 13) + padL(rate(down), 11) + padL(rate(up), 11) + padL(rtt, 7) + padL(loadText(n, ti), 6)
 	if wide {
 		var hist []float64
 		if s := samples[n]; s != nil {
 			hist = s.down
 		}
-		row += "   " + Spark(hist, 12)
+		row += "  " + Spark(hist, 10)
 	}
 	return row
 }
 
 func tableHeader(w io.Writer, wide bool) {
-	h := padR("NAME", 15)
+	h := padR("NAME", 14)
 	if wide {
-		h += padR("CARRIER", 18)
+		h += padR("CARRIER", 16)
 	}
-	h += padR("STATE", 15) + padL("↓ DOWN", 11) + padL("↑ UP", 11) + padL("RTT", 8) + padL("CONNS", 7)
+	h += padR("STATE", 13) + padL("↓ DOWN", 11) + padL("↑ UP", 11) + padL("RTT", 7) + padL("CONNS", 6)
 	if wide {
-		h += "   LAST MINUTE"
+		h += "  LAST MINUTE"
 	}
-	fmt.Fprintf(w, "    %s%s%s\n", GRY, h, RST)
+	fmt.Fprintf(w, "           %s%s%s\n", GRY, h, RST)
 }
 
 func wideTable() bool { return TermCols() >= 112 }
@@ -440,19 +441,16 @@ func MainMenu() int {
 			infos[n] = tinfo(n)
 		}
 		stale := staleTunnels()
-		head := func(w io.Writer) {
-			homeHead(w, names, infos, stale, false)
-		}
 		items := mainMenuItems(len(names))
 		tick := 2 * time.Second
 		if animNow().Before(introUntil) {
-			tick = 250 * time.Millisecond // intro tail: the entry count-up needs sub-second frames, then the cadence returns to normal
+			tick = 250 * time.Millisecond
 		}
-		tkey := "add exit server"
+		tkey := "add exit"
 		if serverSide() == "kharej" {
-			tkey = "pairing token"
+			tkey = "pair token"
 		}
-		i, k := ChooseWithFooter(head, items, &sel, []string{"↑↓", "move", "⏎", "open", "t", tkey, "1-6", "jump", "q", "quit"}, tick, foot)
+		i, k := chooseHomeCockpit(names, infos, stale, items, &sel, []string{"↑↓", "select", "⏎", "open", "1-6", "jump", "t", tkey, "n", "new", "q", "quit"}, tick, foot)
 		switch k {
 		case "eof":
 			return 0
@@ -504,47 +502,418 @@ func MainMenu() int {
 func homePanelStatus() string {
 	cfg, err := panel.LoadConfig(panelConf())
 	if err != nil {
-		return GRY + "Web panel" + RST + "  " + GRY + "off · " + P.Self + " panel on" + RST
+		return GRY + "Web UI" + RST + "  " + GRY + "off · " + P.Self + " panel on" + RST
 	}
 	u := panelURL(cfg)
 	if panelOn() {
-		return GRY + "Web panel" + RST + "  " + GRN + "●" + RST + " " + BOLD + u + RST
+		return GRY + "Web UI" + RST + "  " + GRN + "●" + RST + " " + BOLD + u + RST
 	}
-	return GRY + "Web panel" + RST + "  " + YEL + "○" + RST + " " + GRY + u + " (stopped)" + RST
+	return GRY + "Web UI" + RST + "  " + YEL + "○" + RST + " " + GRY + u + " (stopped)" + RST
+}
+
+func homeEngineStatus(names []string, infos map[string]*tunnelInfo) string {
+	up := 0
+	for _, n := range names {
+		if ti := infos[n]; ti != nil && (ti.State == "up" || ti.State == "degraded") {
+			up++
+		}
+	}
+	mode := GRY + "○ per-unit" + RST
+	if DaemonActive() {
+		mode = GRN + "●" + RST + " single-daemon (riftd)"
+	}
+	return GRY + "Engine" + RST + "  " + mode + GRY + fmt.Sprintf("  ·  %d/%d tunnels up", up, len(names)) + RST
+}
+
+func homeCockpitWidth() int {
+	w := TermCols() - 4
+	if w > 108 {
+		w = 108
+	}
+	if w < 74 {
+		w = 74
+	}
+	return w
+}
+
+// homeBoxLines renders a rounded Bento card with exact column-aligned borders (rlen-safe).
+func homeBoxLines(title string, innerW int, rows []string) []string {
+	if innerW < 10 {
+		innerW = 10
+	}
+	top := "╭" + Rep("─", innerW) + "╮"
+	if title != "" {
+		if n := innerW - 4; rlen(title) > n {
+			title = panelFit(title, max(n, 1))
+		}
+		rem := innerW - rlen(title) - 3
+		if rem < 1 {
+			rem = 1
+		}
+		top = "╭─ " + title + " " + Rep("─", rem) + "╮"
+	}
+	out := make([]string, 0, len(rows)+2)
+	out = append(out, GRY+top+RST)
+	cw := innerW - 2
+	for _, l := range rows {
+		f := l
+		if rlen(f) > cw {
+			f = panelFit(f, cw)
+		}
+		pad := cw - rlen(f)
+		if pad < 0 {
+			pad = 0
+		}
+		out = append(out, GRY+"│"+RST+" "+f+rep(" ", pad)+" "+GRY+"│"+RST)
+	}
+	out = append(out, GRY+"╰"+Rep("─", innerW)+"╯"+RST)
+	return out
+}
+
+// sideBySide joins two equal-height box slices with gap spaces.
+func sideBySide(left, right []string, gap int) string {
+	var b strings.Builder
+	sp := rep(" ", gap)
+	h := len(left)
+	if len(right) > h {
+		h = len(right)
+	}
+	lw := 0
+	if len(left) > 0 {
+		lw = rlen(left[0])
+	}
+	for i := 0; i < h; i++ {
+		l, r := "", ""
+		if i < len(left) {
+			l = left[i]
+		} else {
+			l = rep(" ", lw)
+		}
+		if i < len(right) {
+			r = right[i]
+		}
+		fmt.Fprintf(&b, "  %s%s%s\n", l, sp, r)
+	}
+	return b.String()
+}
+
+func wrapPlain(s string, maxW int) []string {
+	if maxW <= 4 || s == "" {
+		return []string{s}
+	}
+	words := strings.Fields(s)
+	if len(words) == 0 {
+		return []string{""}
+	}
+	var lines []string
+	cur := words[0]
+	for _, w := range words[1:] {
+		if rlen(cur)+1+rlen(w) <= maxW {
+			cur += " " + w
+		} else {
+			lines = append(lines, cur)
+			cur = w
+		}
+	}
+	lines = append(lines, cur)
+	return lines
+}
+
+func homeIdentityCard(names []string, infos map[string]*tunnelInfo, totalW int) []string {
+	innerW := totalW - 2
+	cw := innerW - 2
+	rows := Wordmark()
+	wmW := len([]rune(rows[0]))
+	mark := GradRows(rows[:], wmW)
+	h, _ := os.Hostname()
+	hostShort := h
+	if ip := cachedPublicIP(); ip != "" {
+		hostShort = h + " · " + ip
+	}
+	topLine := roleBadge() + GRY + "  ·  " + hostShort + RST
+	if Ver != "" {
+		topLine = Badge(Ver) + "  " + topLine
+	}
+	if totalW >= 78 {
+		rightW := cw - wmW - 5 // 22 mark + "  │  "
+		if rightW < 24 {
+			rightW = 24
+		}
+		rLines := [3]string{
+			panelFit(topLine, rightW),
+			panelFit(homePanelStatus(), rightW),
+			panelFit(homeEngineStatus(names, infos), rightW),
+		}
+		body := make([]string, 3)
+		for i := 0; i < 3; i++ {
+			body[i] = mark[i] + "  " + GRY + "│" + RST + "  " + rLines[i]
+		}
+		return homeBoxLines("", innerW, body)
+	}
+	body := []string{
+		mark[0],
+		mark[1],
+		mark[2],
+		GRY + Rep("─", cw) + RST,
+		topLine,
+		homePanelStatus(),
+		homeEngineStatus(names, infos),
+	}
+	return homeBoxLines("", innerW, body)
+}
+
+func homeCmdCardRows(items []Item, sel int, innerW int, nTuns int) []string {
+	cw := innerW - 2
+	out := make([]string, 0, len(items)+4)
+	for i, it := range items {
+		num := fmt.Sprintf("%d", i+1)
+		suffix := ""
+		if i == 0 {
+			suffix = fmt.Sprintf("(%d)", nTuns)
+		}
+		if i == sel {
+			lab := BOLD + it.Label + RST
+			left := CYN + "▸ " + num + "  " + RST + lab
+			pad := cw - rlen(left) - rlen(suffix)
+			if pad < 1 {
+				pad = 1
+			}
+			line := left + rep(" ", pad) + GRY + suffix + RST
+			if rlen(line) > cw {
+				line = panelFit(line, cw)
+			}
+			if n := cw - rlen(line); n > 0 {
+				line += rep(" ", n)
+			}
+			if ACCBG != "" {
+				line = ACCBG + strings.ReplaceAll(line, RST, RST+ACCBG) + RST
+			}
+			out = append(out, line)
+		} else {
+			lab := BOLD + it.Label + RST
+			if it.Off {
+				lab = GRY + it.Label + RST
+			}
+			left := "  " + GRY + num + RST + "  " + lab
+			pad := cw - rlen(left) - rlen(suffix)
+			if pad < 1 {
+				pad = 1
+			}
+			out = append(out, left+rep(" ", pad)+GRY+suffix+RST)
+		}
+	}
+	out = append(out, GRY+Rep("─", cw)+RST)
+	desc := ""
+	if sel >= 0 && sel < len(items) {
+		desc = items[sel].Desc
+	}
+	if desc == "" {
+		desc = "press Enter or q to exit"
+	}
+	wrapped := wrapPlain(desc, cw)
+	for i := 0; i < 2; i++ {
+		if i < len(wrapped) {
+			out = append(out, GRY+wrapped[i]+RST)
+		} else {
+			out = append(out, "")
+		}
+	}
+	return out
+}
+
+func homeTunnelCardRows(names []string, infos map[string]*tunnelInfo, stale []string, innerW int) (string, []string) {
+	cw := innerW - 2
+	up := 0
+	for _, n := range names {
+		if ti := infos[n]; ti != nil && (ti.State == "up" || ti.State == "degraded") {
+			up++
+		}
+	}
+	title := fmt.Sprintf("LIVE TUNNELS · %d/%d UP", up, len(names))
+	if len(names) == 0 {
+		hint := "Start on the exit server, then paste its token on the entry server."
+		switch serverSide() {
+		case "iran":
+			hint = "Add your exit server first via Exit server [3], then paste its pairing token."
+			if len(IranLinks()) > 0 {
+				hint = "Paired and ready. Pick New tunnel [2] to launch your first tunnel."
+			}
+		case "kharej":
+			hint = "Press [t] for this server's pairing token and paste it on the entry server."
+		}
+		rows := []string{"", BOLD + "No tunnels yet" + RST}
+		for _, wl := range wrapPlain(hint, cw) {
+			rows = append(rows, GRY+wl+RST)
+		}
+		return title, rows
+	}
+
+	maxShow := 5
+	rows := make([]string, 0, len(names)+4)
+	for i, n := range names {
+		if i >= maxShow {
+			rows = append(rows, fmt.Sprintf("%s+%d more in Tunnels%s", GRY, len(names)-maxShow, RST))
+			break
+		}
+		ti := infos[n]
+		col, dot, stTxt := stateCell(roleName(n), ti.State)
+		down, upRate := sampleTunnel(n, ti)
+		s := samples[n]
+		if stateFlash(s, ti) {
+			col = YEL
+		}
+		head := col + dot + RST + " " + padR(BOLD+trunc(n, 11)+RST, 11) + " " + padR(GRY+trunc(carrierText(n), 11)+RST, 11)
+		if ti.State == "up" || ti.State == "degraded" {
+			if serverSide() == "kharej" {
+				rows = append(rows, head+" "+fmt.Sprintf("%d clients · %s · %s", ti.Sess, portsSummary(n, 10), Human(servedTotal(s, ti))))
+			} else {
+				spark := ""
+				if s != nil && cw >= 58 {
+					spark = "  " + Spark(s.down, 8)
+				}
+				metrics := fmt.Sprintf("%s↓%s %s  %s↑%s %s  %s", CYN, RST, padL(Rate(down), 9), SAF, RST, padL(Rate(upRate), 9), padL(fmt.Sprintf("%.0fms", ti.RTT), 5))
+				if rlen(head)+1+rlen(metrics)+rlen(spark) <= cw {
+					rows = append(rows, head+" "+metrics+spark)
+				} else if rlen(head)+1+rlen(metrics) <= cw {
+					rows = append(rows, head+" "+metrics)
+				} else {
+					rows = append(rows, head+" "+CYN+"↓"+RST+Rate(down)+" "+SAF+"↑"+RST+Rate(upRate))
+				}
+			}
+		} else {
+			if ti.Why != "" {
+				stTxt += " · " + ti.Why
+			}
+			rows = append(rows, head+" "+GRY+stTxt+RST)
+		}
+	}
+
+	var pbuf bytes.Buffer
+	pairLines(&pbuf)
+	var alerts []string
+	for _, pl := range strings.Split(strings.TrimSpace(pbuf.String()), "\n") {
+		pl = strings.TrimSpace(pl)
+		if pl != "" {
+			alerts = append(alerts, pl)
+		}
+	}
+	var rp []string
+	for _, n := range names {
+		if fileExists(filepath.Join(P.Conf, n+".repaste")) {
+			rp = append(rp, n)
+		}
+	}
+	if len(rp) > 0 {
+		alerts = append(alerts, YEL+"!"+RST+" new token on "+strings.Join(rp, ", ")+" (press t)")
+	}
+	if len(stale) > 0 {
+		alerts = append(alerts, YEL+"!"+RST+" "+strings.Join(stale, ", ")+" runs old binary")
+	}
+	if len(alerts) > 0 {
+		rows = append(rows, GRY+Rep("─", cw)+RST)
+		for _, a := range alerts {
+			rows = append(rows, a)
+		}
+	}
+	return title, rows
+}
+
+func renderHomeCockpit(w io.Writer, names []string, infos map[string]*tunnelInfo, stale []string, items []Item, sel int) {
+	totalW := homeCockpitWidth()
+	fmt.Fprintln(w)
+	for _, l := range homeIdentityCard(names, infos, totalW) {
+		fmt.Fprintf(w, "  %s\n", l)
+	}
+	fmt.Fprintln(w)
+
+	if TermCols() >= 92 && totalW >= 88 {
+		leftInner := 30
+		gapW := 2
+		rightInner := totalW - (leftInner + 2) - gapW - 2
+		if rightInner < 40 {
+			rightInner = 40
+		}
+		lRows := homeCmdCardRows(items, sel, leftInner, len(names))
+		rTitle, rRows := homeTunnelCardRows(names, infos, stale, rightInner)
+		// Equalize pane heights so both rounded bottom corners align cleanly.
+		for len(lRows) < len(rRows) {
+			lRows = append(lRows, "")
+		}
+		for len(rRows) < len(lRows) {
+			rRows = append(rRows, "")
+		}
+		leftBox := homeBoxLines("COMMANDS", leftInner, lRows)
+		rightBox := homeBoxLines(rTitle, rightInner, rRows)
+		fmt.Fprint(w, sideBySide(leftBox, rightBox, gapW))
+		return
+	}
+
+	// Narrow terminal: stacked Bento cards
+	inner := totalW - 2
+	lRows := homeCmdCardRows(items, sel, inner, len(names))
+	for _, l := range homeBoxLines("COMMANDS", inner, lRows) {
+		fmt.Fprintf(w, "  %s\n", l)
+	}
+	fmt.Fprintln(w)
+	rTitle, rRows := homeTunnelCardRows(names, infos, stale, inner)
+	for _, l := range homeBoxLines(rTitle, inner, rRows) {
+		fmt.Fprintf(w, "  %s\n", l)
+	}
+}
+
+func chooseHomeCockpit(names []string, infos map[string]*tunnelInfo, stale []string, items []Item, sel *int, keys []string, tick time.Duration, foot func(io.Writer)) (int, string) {
+	if *sel < 0 || *sel >= len(items) {
+		*sel = 0
+	}
+	var buf bytes.Buffer
+	renderHomeCockpit(&buf, names, infos, stale, items, *sel)
+	if len(keys) > 0 {
+		Keys(&buf, keys...)
+	}
+	if foot != nil {
+		foot(&buf)
+	}
+	Frame(&buf)
+	if !IsTTY && !NonInteractive {
+		fmt.Fprintf(Stdout, "  %s›%s ", CYN, RST)
+	}
+	old := KeyNav
+	KeyNav = true
+	defer func() { KeyNav = old }()
+	k, timedOut, ok := KeyRead(tick)
+	switch {
+	case !ok:
+		return -1, "eof"
+	case timedOut:
+		return -1, "tick"
+	}
+	switch {
+	case k == "up" || k == "k":
+		*sel = (*sel - 1 + len(items)) % len(items)
+		return -1, "move"
+	case k == "down" || k == "j":
+		*sel = (*sel + 1) % len(items)
+		return -1, "move"
+	case k == "enter":
+		return *sel, k
+	}
+	if len(k) == 1 && k[0] >= '1' && k[0] <= '9' {
+		if n := int(k[0] - '0'); n <= len(items) {
+			*sel = n - 1
+			return n - 1, k
+		}
+	}
+	return -1, k
 }
 
 func homeHead(w io.Writer, names []string, infos map[string]*tunnelInfo, stale []string, anim bool) {
 	_ = anim
+	totalW := homeCockpitWidth()
 	fmt.Fprintln(w)
-	if uiW() >= 68 {
-		rows := Wordmark()
-		wmW := len([]rune(rows[0]))
-		mark := GradRows(rows[:], wmW)
-		top := roleBadge() + "  " + GRY + Tagline + RST
-		if Ver != "" {
-			top = Badge(Ver) + "  " + top
-		}
-		right := [3]string{
-			top,
-			GRY + hostLine(names, infos) + RST,
-			homePanelStatus(),
-		}
-		for r := 0; r < 3; r++ {
-			fmt.Fprintf(w, "  %s    %s\n", mark[r], right[r])
-		}
-	} else {
-		old := Stdout
-		Stdout = w
-		Banner(false)
-		Stdout = old
-		fmt.Fprintln(w)
-		for _, l := range homeBadgeLine(names, infos) {
-			fmt.Fprintln(w, l)
-		}
-		fmt.Fprintf(w, "  %s\n", homePanelStatus())
+	for _, l := range homeIdentityCard(names, infos, totalW) {
+		fmt.Fprintf(w, "  %s\n", l)
 	}
-	GradBand(w, uiW())
-	gap(w, SecGap)
+	fmt.Fprintln(w)
 	if len(names) == 0 {
 		hint := "Start on the exit server (the server outside), then paste its token on the entry server."
 		switch serverSide() {
@@ -560,7 +929,6 @@ func homeHead(w io.Writer, names []string, infos map[string]*tunnelInfo, stale [
 		gap(w, SecGap)
 		return
 	}
-	fmt.Fprintf(w, "  %sACTIVE TUNNELS%s\n", GRY, RST)
 	for _, l := range homeGlanceLines(names, infos, -1) {
 		fmt.Fprintln(w, l)
 	}
