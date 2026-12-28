@@ -1,0 +1,113 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - run: go vet ./...
+      - name: gofmt
+        run: test -z "$(gofmt -l cmd internal rift testbench)"
+      - run: bash -n install.sh
+      - run: bash -n build.sh
+      - name: version matches tag
+        run: |
+          v=$(sed -n 's/^const Version = "\([^"]*\)".*/\1/p' rift/version.go)
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "::error::tag $GITHUB_REF_NAME != rift/version.go $v"; exit 1; }
+          grep -q "release-v$v" README.md || { echo "::error::README.md badge is not v$v"; exit 1; }
+          grep -q "release-v$v" README.fa.md || { echo "::error::README.fa.md badge is not v$v"; exit 1; }
+          test -f "docs/release-notes/$GITHUB_REF_NAME.md" || { echo "::error::missing docs/release-notes/$GITHUB_REF_NAME.md (publishable release notes must be tracked, not in git-ignored .dsh/)"; exit 1; }
+      - name: non-rift package tests
+        run: |
+          pkgs=$(go list ./... | grep -v '/rift$')
+          go test -count=1 -timeout 10m $pkgs
+
+  rift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - name: rift tests (shard ${{ matrix.shard }}/6)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(go test -list '^Test' ./rift/ | grep '^Test' | sort)
+          test "${#tests[@]}" -gt 0 || { echo "::error::no tests found in ./rift/"; exit 1; }
+          sel=()
+          for i in "${!tests[@]}"; do
+            if (( i % 6 == ${{ matrix.shard }} )); then
+              sel+=("${tests[$i]}")
+            fi
+          done
+          test "${#sel[@]}" -gt 0 || { echo "::error::shard ${{ matrix.shard }} matched 0 tests"; exit 1; }
+          joined=$(IFS='|'; echo "${sel[*]}")
+          pat="^(${joined})$"
+          echo "Running ${#sel[@]} of ${#tests[@]} ./rift/ tests in shard ${{ matrix.shard }}"
+          go test -count=1 -timeout 10m -run "$pat" ./rift/
+
+  icmp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      # The raw/ICMP tests skip without root in the rift shards; run the same sudo set as CI's icmp job so a tag
+      # cannot ship a raw-shaped carrier whose only end-to-end test never ran (audit L5/F13).
+      - name: root ICMP / raw-IP tests
+        run: |
+          for pat in TestICMP TestRawIP TestRawIPShapedLoopback; do
+            go test -list "^$pat" ./rift/ | grep -q "^$pat" || { echo "::error::missing test matching $pat"; exit 1; }
+          done
+          sudo -E env "PATH=$PATH" go test -count=1 -timeout 10m -run 'TestICMP|TestRawIP|TestRawIPShapedLoopback' ./rift/
+
+  publish:
+    needs: [checks, rift, icmp]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - run: sh build.sh
+        env:
+          RIFT_SIGN_KEY: ${{ secrets.RIFT_SIGN_KEY }}
+      # rift update fetches install.sh from the release and runs it against the signed SHA256SUMS, so the
+      # release must ship the installer and list it in that signed file
+      - name: installer is in the signed checksum list
+        run: |
+          test -f dist/install.sh || { echo "::error::dist/install.sh missing — build.sh must copy install.sh into dist/ so the release ships the installer"; exit 1; }
+          grep -q ' install.sh$' dist/SHA256SUMS || { echo "::error::dist/SHA256SUMS does not cover install.sh — the signed list must include the installer"; exit 1; }
+      # every release must carry a verifiable signature: the installer (and RIFT_PROXY users especially) refuses
+      # a download whose SHA256SUMS it cannot check
+      - run: 'test -f dist/SHA256SUMS.sig || { echo "::error::dist/SHA256SUMS.sig missing — set the RIFT_SIGN_KEY secret (RSA PEM)"; exit 1; }'
+      - name: the signature verifies against the key shipped in install.sh
+        run: |
+          awk '/^SIG_PUB=/{on=1;next} on&&/^PEM$/{on=0} on' install.sh > /tmp/sigpub.pem
+          grep -q 'BEGIN PUBLIC KEY' /tmp/sigpub.pem || { echo "::error::could not extract SIG_PUB from install.sh"; exit 1; }
+          openssl dgst -sha256 -verify /tmp/sigpub.pem -signature dist/SHA256SUMS.sig dist/SHA256SUMS
+      # Pinned to a full commit SHA (the mutable v2 tag was 3bb12739 at pin time): this job holds
+      # contents:write and RIFT_SIGN_KEY, so a retagged/hijacked action must not be able to swap the signed dist/.
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
+        with:
+          files: dist/*
+          body_path: docs/release-notes/${{ github.ref_name }}.md

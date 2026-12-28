@@ -1,0 +1,203 @@
+name: ci
+on:
+  push:
+    # tags-ignore alone makes GitHub skip every branch push, so branches must be listed too
+    branches: ['**']
+    tags-ignore: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - run: go build ./...
+      - run: go vet ./...
+      - name: gofmt
+        run: test -z "$(gofmt -l cmd internal rift testbench)"
+      - run: go test -count=1 ./internal/...
+      - run: go test -count=1 ./cmd/...
+      - run: bash -n install.sh
+      - run: bash -n build.sh
+      - run: bash -n bench/gate.sh
+      - run: python3 testbench/emulate_dpi.py --self-test
+      - run: GOOS=windows GOARCH=amd64 go build ./...
+      - run: GOOS=linux GOARCH=arm64 go build ./...
+  rift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - name: rift tests (shard ${{ matrix.shard }}/6)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(go test -list '^Test' ./rift/ | grep '^Test' | sort)
+          test "${#tests[@]}" -gt 0 || { echo "::error::no tests found in ./rift/"; exit 1; }
+          sel=()
+          for i in "${!tests[@]}"; do
+            if (( i % 6 == ${{ matrix.shard }} )); then
+              sel+=("${tests[$i]}")
+            fi
+          done
+          test "${#sel[@]}" -gt 0 || { echo "::error::shard ${{ matrix.shard }} matched 0 tests"; exit 1; }
+          joined=$(IFS='|'; echo "${sel[*]}")
+          pat="^(${joined})$"
+          echo "Running ${#sel[@]} of ${#tests[@]} ./rift/ tests in shard ${{ matrix.shard }}"
+          go test -count=1 -timeout 10m -run "$pat" ./rift/
+  arm64:
+    # The arm64 binary ships, so run tests on real arm64 hardware, not only a cross-build (audit M5).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - run: go build ./...
+      - run: go test -count=1 ./internal/...
+      - run: go test -count=1 ./cmd/...
+      # A renamed test must not turn this subset into a silent no-op (audit L18/F32): check every alternative.
+      - run: |
+          for re in TestShape TestNoise TestFecGate TestFecRx TestShapedUDP TestSourceAllowed TestServerClientAllowlist; do
+            go test -list "$re" ./rift/ | grep -q '^Test' || { echo "::error::$re matched no test"; exit 1; }
+          done
+      - run: go test -count=1 -run 'TestShape|TestNoise|TestFecGate|TestFecRx|TestShapedUDP|TestSourceAllowed|TestServerClientAllowlist' ./rift/
+  bench:
+    # Data-path regression floor (audit M6): 4x fail / 1.6x warn against bench/baseline.txt (runner-tolerant).
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - run: bash bench/gate.sh
+  icmp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      # The ICMP and raw-IP tests skip without root (icmp_linux_test.go, rawip_linux_test.go). They must not
+      # skip here: this job runs them under sudo so a real raw-socket regression fails CI. TestRawIPShapedLoopback
+      # is the only end-to-end test of the raw shaped carriers (H9 in the 2026-11-04 audit). TestLatchDrill is
+      # the Scepter latch drill (3.5.0, plan A.5: kill all units -> latch up -> authenticated cockpit contact ->
+      # latch down); it needs no raw socket, it just lives in this job so the drill always runs in CI.
+      # With both ends on one host, conntrack refuses about one packet per ptcp run; TestPTCPLoopback counts every packet.
+      - run: sudo iptables -t raw -I OUTPUT -o lo -j NOTRACK && sudo iptables -t raw -I PREROUTING -i lo -j NOTRACK
+      - run: sudo -E env "PATH=$PATH" go test -count=1 -timeout 15m -run 'TestICMP|TestRawIP|TestRawIPShapedLoopback|TestPTCP|TestSpray|TestKernTun|TestLatchDrill' ./rift/
+      # kernel-forward (5.0.0): two real programs in network namespaces, Linux between them. Skips on a kernel without GRE or ESP.
+      - run: sudo -E env "PATH=$PATH" go test -race -count=1 -timeout 5m -v -run 'TestKernelForward' ./cmd/rift
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - run: go test -race -count=1 ./internal/...
+      - run: go test -race -count=1 ./cmd/...
+      # The 3.3.0 send-path state (noise/shapeData under s.mu, udpShaper.seq, shapedUDPBufs pool, deny map,
+      # FEC gate/ring) must be race-checked too (audit M5).
+      # A renamed test must not turn this subset into a silent no-op (audit L18/F32): check every alternative.
+      - run: |
+          for re in TestKex TestWinMax TestLateAck TestFairQueue TestDgram TestBondLoopback TestShape TestNoise TestFecGate TestFecRx TestShapedUDP TestSourceAllowed TestServerClientAllowlist TestPad2 TestScepterKeyRotate TestScepterKeyRotateRollback TestScepterPairRotate TestScepterMuteAndLimitsReset TestScepterPresetApply TestScepterPresetCatalog; do
+            go test -list "$re" ./rift/ | grep -q '^Test' || { echo "::error::$re matched no test"; exit 1; }
+          done
+      - run: go test -race -count=1 -run 'TestKex|TestWinMax|TestLateAck|TestFairQueue|TestDgram|TestBondLoopback|TestShape|TestNoise|TestFecGate|TestFecRx|TestShapedUDP|TestSourceAllowed|TestServerClientAllowlist|TestPad2|TestScepterKeyRotate|TestScepterKeyRotateRollback|TestScepterPairRotate|TestScepterMuteAndLimitsReset|TestScepterPresetApply|TestScepterPresetCatalog' ./rift/
+  gomgr:
+    # The Go manager sign-off gate (docs/handoff/PLAN-go-manager task 7): the auto
+    # round trip Kharej -> token -> Iran test must run end to end on Linux under an
+    # empty sandbox conf, and a leak (the 3.4.1 OOM class) must fail the job instead
+    # of hanging it. Systemd units failing to start is tolerated: what must hold is
+    # that the wizards write their files, print the token and the auto test really
+    # connects (a check-mark row proves packets flowed).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RIFT_PREFIX: wtci
+      RIFT_GO_MGR: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - run: go build -o rift ./cmd/rift
+      # The Go manager, like the bash one, refuses non-root; both wizards run as
+      # root under a 300 MB cgroup cap (systemd-run; prlimit fallback with
+      # headroom for the Go runtime's address-space reservations).
+      - name: Kharej auto wizard
+        run: |
+          export RIFT_BIN="$PWD/rift" RIFT_CONF="$RUNNER_TEMP/conf" RIFT_RUN="$RUNNER_TEMP/run"
+          run_cap() {
+            if sudo systemd-run --scope -p MemoryMax=300M true 2>/dev/null; then
+              sudo env RIFT_PREFIX="$RIFT_PREFIX" RIFT_CONF="$RIFT_CONF" RIFT_RUN="$RIFT_RUN" RIFT_BIN="$RIFT_BIN" \
+                RIFT_GO_MGR=1 systemd-run --scope -p MemoryMax=300M "$@"
+            else
+              sudo env RIFT_PREFIX="$RIFT_PREFIX" RIFT_CONF="$RIFT_CONF" RIFT_RUN="$RIFT_RUN" RIFT_BIN="$RIFT_BIN" \
+                RIFT_GO_MGR=1 prlimit --as=4000000000 "$@"
+            fi
+          }
+          run_cap "$PWD/rift" kharej --yes --carrier auto --name ci1 --addr 127.0.0.1 \
+            | tee "$RUNNER_TEMP/kharej.out"
+          grep -q 'TUNNEL=ci1' "$RUNNER_TEMP/kharej.out"
+          grep -q 'TOKEN=rift1:' "$RUNNER_TEMP/kharej.out"
+          for f in ci1.yml ci1.key ci1.token; do sudo test -f "$RIFT_CONF/$f" || { echo "missing $f"; exit 1; }; done
+      - name: keep the Kharej engine listening (systemd unit, else bare process)
+        run: |
+          export RIFT_BIN="$PWD/rift" RIFT_CONF="$RUNNER_TEMP/conf" RIFT_RUN="$RUNNER_TEMP/run"
+          if sudo systemctl is-active --quiet wtci@ci1; then
+            echo "kharej engine up via systemd"
+          else
+            echo "kharej engine not active; starting the binary directly"
+            sudo bash -c "nohup '$RIFT_BIN' -config '$RIFT_CONF/ci1.yml' >'$RUNNER_TEMP/engine.log' 2>&1 &"
+            sleep 3
+          fi
+      - name: Iran auto test against the token
+        run: |
+          export RIFT_BIN="$PWD/rift" RIFT_CONF="$RUNNER_TEMP/conf" RIFT_RUN="$RUNNER_TEMP/run"
+          TOK=$(sed -n 's/^TOKEN=//p' "$RUNNER_TEMP/kharej.out")
+          test -n "$TOK"
+          run_cap() {
+            if sudo systemd-run --scope -p MemoryMax=300M true 2>/dev/null; then
+              sudo env RIFT_PREFIX="$RIFT_PREFIX" RIFT_CONF="$RIFT_CONF" RIFT_RUN="$RIFT_RUN" RIFT_BIN="$RIFT_BIN" \
+                RIFT_GO_MGR=1 systemd-run --scope -p MemoryMax=300M "$@"
+            else
+              sudo env RIFT_PREFIX="$RIFT_PREFIX" RIFT_CONF="$RIFT_CONF" RIFT_RUN="$RIFT_RUN" RIFT_BIN="$RIFT_BIN" \
+                RIFT_GO_MGR=1 prlimit --as=4000000000 "$@"
+            fi
+          }
+          set +e
+          run_cap "$PWD/rift" iran --yes --token "$TOK" --map 18999:18999/tcp \
+            --name ci1-iran --pick best --test normal >"$RUNNER_TEMP/iran.out" 2>&1
+          rc=$?
+          set -e
+          echo "iran wizard rc=$rc"
+          cat "$RUNNER_TEMP/iran.out"
+          # the auto check must accept the token and test for real: no refusal, a
+          # check-mark row (packets flowed), and the chosen variant written out
+          if grep -qiE 'not ported|not available in this build|Auto tokens are not ported' "$RUNNER_TEMP/iran.out"; then
+            echo "the auto token was refused"; exit 1
+          fi
+          grep -q '✓' "$RUNNER_TEMP/iran.out" || { echo "no carrier connected in the auto test"; exit 1; }
+          sudo test -f "$RIFT_CONF/ci1-iran.yml" || { echo "no iran yml written"; exit 1; }
+          sudo test -f "$RIFT_CONF/ci1-iran.key"
+          sudo test -f "$RIFT_CONF/ci1-iran.auto"
+          sudo grep -q '^carrier: ' "$RIFT_CONF/ci1-iran.yml"
+          grep -q 'TUNNEL=ci1-iran' "$RUNNER_TEMP/iran.out"
