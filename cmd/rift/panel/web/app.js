@@ -233,6 +233,8 @@ function syncLoginText() {
   const bk = document.getElementById('back'); if (bk) bk.textContent = t('back');
   const ur = document.getElementById('useRec');
   if (ur) ur.textContent = $('#recWrap').hidden ? t('useRecovery') : t('use6Digit');
+  const pl = document.getElementById('protoLab');
+  if (pl) pl.textContent = location.protocol === 'https:' ? 'TLS' : 'HTTP';
 }
 const lgLangBtn = document.getElementById('lgLang');
 if (lgLangBtn) lgLangBtn.addEventListener('click', () => setLang(langNow() === 'fa' ? 'en' : 'fa'));

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kariztun/rift/cmd/rift/panel"
 	"github.com/kariztun/rift/internal/sysutil"
 )
 
@@ -429,19 +430,9 @@ func MainMenu() int {
 	if len(names0) == 0 {
 		sel = 1 // nothing to manage yet: start on New tunnel
 	}
-	// The boot intro cascades the whole composition in once per run; introDone
-	// gates re-entry for every later full page (banner.go) and this cascade.
-	intro := UseAnim && !introDone && IsTTY && !NonInteractive
+	// Lightweight instant entry: skip the 1.2s intro cascade so SSH opens immediately.
 	introDone = true
 	ClearScreen()
-	if intro {
-		infos0 := map[string]*tunnelInfo{}
-		for _, n := range names0 {
-			infos0[n] = tinfo(n)
-		}
-		introCascade(names0, infos0)
-		introUntil = animNow().Add(introTail)
-	}
 	for {
 		names := listedTunnels()
 		infos := map[string]*tunnelInfo{}
@@ -510,19 +501,48 @@ func MainMenu() int {
 	}
 }
 
-func homeHead(w io.Writer, names []string, infos map[string]*tunnelInfo, stale []string, anim bool) {
-	_ = anim // retired 2026-11-23: the boot intro (introCascade) owns the one animated entry
-	fmt.Fprintln(w)
-	old := Stdout
-	Stdout = w
-	Banner(false)
-	Stdout = old
-	fmt.Fprintln(w)
-	for _, l := range homeBadgeLine(names, infos) {
-		fmt.Fprintln(w, l)
+func homePanelStatus() string {
+	cfg, err := panel.LoadConfig(panelConf())
+	if err != nil {
+		return GRY + "Web panel" + RST + "  " + GRY + "off · " + P.Self + " panel on" + RST
 	}
-	// The header band is the screen's one bright moment (ui_grad.go); colour
-	// off keeps the old grey rule byte-for-byte (GradLine's tier-0 contract).
+	u := panelURL(cfg)
+	if panelOn() {
+		return GRY + "Web panel" + RST + "  " + GRN + "●" + RST + " " + BOLD + u + RST
+	}
+	return GRY + "Web panel" + RST + "  " + YEL + "○" + RST + " " + GRY + u + " (stopped)" + RST
+}
+
+func homeHead(w io.Writer, names []string, infos map[string]*tunnelInfo, stale []string, anim bool) {
+	_ = anim
+	fmt.Fprintln(w)
+	if uiW() >= 68 {
+		rows := Wordmark()
+		wmW := len([]rune(rows[0]))
+		mark := GradRows(rows[:], wmW)
+		top := roleBadge() + "  " + GRY + Tagline + RST
+		if Ver != "" {
+			top = Badge(Ver) + "  " + top
+		}
+		right := [3]string{
+			top,
+			GRY + hostLine(names, infos) + RST,
+			homePanelStatus(),
+		}
+		for r := 0; r < 3; r++ {
+			fmt.Fprintf(w, "  %s    %s\n", mark[r], right[r])
+		}
+	} else {
+		old := Stdout
+		Stdout = w
+		Banner(false)
+		Stdout = old
+		fmt.Fprintln(w)
+		for _, l := range homeBadgeLine(names, infos) {
+			fmt.Fprintln(w, l)
+		}
+		fmt.Fprintf(w, "  %s\n", homePanelStatus())
+	}
 	GradBand(w, uiW())
 	gap(w, SecGap)
 	if len(names) == 0 {
@@ -534,13 +554,13 @@ func homeHead(w io.Writer, names []string, infos map[string]*tunnelInfo, stale [
 				hint = "Paired: New tunnel, then On the exit server and here."
 			}
 		case "kharej":
-			// 3.6.1+: tunnels are made from the entry server once it holds this server's pairing token
 			hint = "Paste this server's pairing token on the entry server (t shows it); make tunnels there."
 		}
 		fmt.Fprintf(w, "  %sNo tunnels yet.%s %s%s%s\n", BOLD, RST, GRY, hint, RST)
 		gap(w, SecGap)
 		return
 	}
+	fmt.Fprintf(w, "  %sACTIVE TUNNELS%s\n", GRY, RST)
 	for _, l := range homeGlanceLines(names, infos, -1) {
 		fmt.Fprintln(w, l)
 	}

@@ -136,32 +136,34 @@ func RunContext(ctx context.Context, file string, be Backend) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
-	if err := EnsureCert(cfg.CertFile, cfg.KeyFile, localIPs()); err != nil {
-		return fmt.Errorf("certificate: %w", err)
-	}
 	s := New(cfg, be, dataDir)
-	if err := s.certs.load(cfg.CertFile, cfg.KeyFile); err != nil {
-		if cfg.CertKind == "self" {
-			return fmt.Errorf("certificate: %w", err)
-		}
-		log.Printf("panel: certificate %s does not load (%v); back to the self-signed one", cfg.CertFile, err)
-		if err := useSelfSigned(cfg); err != nil {
-			return fmt.Errorf("certificate: %w", err)
-		}
-		if err := s.certs.load(cfg.CertFile, cfg.KeyFile); err != nil {
-			return fmt.Errorf("certificate: %w", err)
-		}
-		cfg.Save()
-	}
-	s.StartPollers()
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           s,
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: s.certs.get},
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		ErrorLog:          log.New(discard{}, "", 0), // TLS handshake noise from scanners
 	}
+	if !cfg.PlainHTTP {
+		if err := EnsureCert(cfg.CertFile, cfg.KeyFile, localIPs()); err != nil {
+			return fmt.Errorf("certificate: %w", err)
+		}
+		if err := s.certs.load(cfg.CertFile, cfg.KeyFile); err != nil {
+			if cfg.CertKind == "self" {
+				return fmt.Errorf("certificate: %w", err)
+			}
+			log.Printf("panel: certificate %s does not load (%v); back to the self-signed one", cfg.CertFile, err)
+			if err := useSelfSigned(cfg); err != nil {
+				return fmt.Errorf("certificate: %w", err)
+			}
+			if err := s.certs.load(cfg.CertFile, cfg.KeyFile); err != nil {
+				return fmt.Errorf("certificate: %w", err)
+			}
+			cfg.Save()
+		}
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: s.certs.get}
+		srv.ErrorLog = log.New(discard{}, "", 0) // TLS handshake noise from scanners
+	}
+	s.StartPollers()
 	if ctx != nil && ctx.Done() != nil {
 		go func() {
 			<-ctx.Done()
@@ -172,8 +174,13 @@ func RunContext(ctx context.Context, file string, be Backend) error {
 			}
 		}()
 	}
-	log.Printf("panel: listening on :%d (TLS)", cfg.Port)
-	err = srv.ListenAndServeTLS("", "")
+	if cfg.PlainHTTP {
+		log.Printf("panel: listening on :%d (HTTP)", cfg.Port)
+		err = srv.ListenAndServe()
+	} else {
+		log.Printf("panel: listening on :%d (TLS)", cfg.Port)
+		err = srv.ListenAndServeTLS("", "")
+	}
 	if err == http.ErrServerClosed && ctx != nil && ctx.Err() != nil {
 		return nil
 	}
@@ -409,7 +416,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request, ip string) {
 		return
 	}
 	s.g.clear(ip)
-	setCookie(w, s.cookiePath(), s.g.newSession(c.User, r), 0)
+	setCookie(w, s.cookiePath(), s.g.newSession(c.User, r), 0, !c.PlainHTTP)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -446,7 +453,7 @@ func (s *Server) api2FA(w http.ResponseWriter, r *http.Request, ip string) {
 		log.Printf("panel: saving the 2FA replay guard: %v", saveErr)
 	}
 	s.g.clear(ip)
-	setCookie(w, s.cookiePath(), s.g.newSession(c.User, r), 0)
+	setCookie(w, s.cookiePath(), s.g.newSession(c.User, r), 0, !c.PlainHTTP)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

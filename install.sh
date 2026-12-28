@@ -120,22 +120,22 @@ die()  { cur_show; err "$*"; exit 1; }
 hr()   { box_w; printf '  %s%s%s\n' "$GRY" "$(rep ─ "$BOXW")" "$RST"; }
 key_label() { printf '%s[%s]%s' "$CYN" "$1" "$RST"; }
 
-# Signature mark: 7-col geometric kite + 43-col RIFT block wordmark (54 cols total with 2-space indent)
+# Signature mark: 4-col Split-Prism + compact 16-col RIFT logotype
 RIFT_KITE=(
-  '   ╱╲  '
-  '  ╱──╲ '
-  ' ╱ ╲╱  '
+  '◢◤'
+  '◥◣'
+  '  '
 )
 RIFT_WORD=(
-  '██████  ██  ██████ ██████'
-  '██▄▄██  ██  ██▄▄     ██  '
-  '██  ██  ██  ██       ██  '
+  '█▀▄  █  █▀▀  ▀█▀'
+  '█▀▄  █  █▀    █ '
+  '▀ ▀  ▀  ▀     ▀ '
 )
 META_TELEGRAM='@kariztun'
 
 banner_frame() { # k0 k1 k2 wcol show_side side_gap clr
   local k=("$1" "$2" "$3") wc=$4 show_side=$5 gap=$6 clr=${7:-0} i sp pfx=''
-  local side=("Rift" "github.com/kariztun" "t.me/${META_TELEGRAM#@}")
+  local side=("Rift · Spatial Tunnel Engine" "github.com/kariztun/rift" "t.me/${META_TELEGRAM#@}")
   sp=$(rep ' ' "$gap")
   [ "$clr" = 1 ] && pfx=$'\r\e[K'
   for i in 0 1 2; do
@@ -149,34 +149,30 @@ banner_frame() { # k0 k1 k2 wcol show_side side_gap clr
   done
 }
 
-banner() { # [1 = 0.35s packet-pulse reveal] : adapts to >=80, 78-79, 56-77, and <56 cols
-  local anim=${1:-0} show_side=0 gap=2
+banner() { # [1 = snappy prism reveal] : adapts to >=64, 44-63, and <44 cols
+  local anim=${1:-0} show_side=0 gap=4
   term_cols
-  if [ "$TERM_COLS" -lt 56 ]; then
-    printf '  %s◇%s %sRift%s %s· %s%s\n' "$CYN" "$RST" "$BOLD" "$RST" "$GRY" "github.com/kariztun" "$RST"
+  if [ "$TERM_COLS" -lt 44 ]; then
+    printf '  %s◈%s %sRift%s %s· %s%s\n' "$CYN" "$RST" "$BOLD" "$RST" "$GRY" "github.com/kariztun/rift" "$RST"
     return 0
   fi
-  if [ "$TERM_COLS" -ge 80 ]; then show_side=1; gap=2
-  elif [ "$TERM_COLS" -ge 78 ]; then show_side=1; gap=1; fi
+  if [ "$TERM_COLS" -ge 64 ]; then show_side=1; gap=4; fi
 
   if [ "$anim" = 1 ]; then
     cur_hide
-    banner_frame '      ┃' ' ╺▸   ┃' '╱     ┃' "$GRY" 0 "$gap" 1
-    sleep 0.08
+    banner_frame '▸ ' '  ' '  ' "$GRY" 0 "$gap" 1
+    sleep 0.06
     printf '\e[3A'
-    banner_frame '      ┃' '   ╺━▸┃' '╱     ┃' "$GRY" 0 "$gap" 1
-    sleep 0.08
-    printf '\e[3A'
-    banner_frame '      ┃' '    ╺━╋' '╱     ┃' "$BOLD" 0 "$gap" 1
-    sleep 0.08
+    banner_frame '◢ ' '◥ ' '  ' "$BOLD" 0 "$gap" 1
+    sleep 0.06
     printf '\e[3A'
     banner_frame "${RIFT_KITE[0]}" "${RIFT_KITE[1]}" "${RIFT_KITE[2]}" "$BOLD" "$show_side" "$gap" 1
-    sleep 0.08
+    sleep 0.06
     cur_show
   else
     banner_frame "${RIFT_KITE[0]}" "${RIFT_KITE[1]}" "${RIFT_KITE[2]}" "$BOLD" "$show_side" "$gap" 0
   fi
-  [ "$show_side" = 1 ] || printf '  %sgithub.com/kariztun · t.me/%s%s\n' "$GRY" "${META_TELEGRAM#@}" "$RST"
+  [ "$show_side" = 1 ] || printf '  %sSpatial Tunnel Engine · github.com/kariztun/rift%s\n' "$GRY" "$RST"
   return 0
 }
 
@@ -961,11 +957,21 @@ if [ "${#WARNINGS[@]}" -gt 0 ] || [ "$PREV_WARN" = 1 ]; then echo; fi
 
 # Scepter pairing no longer needs installer material (owner directive 2026-11-22: zero manual steps — the pairing rides the wizard's token as field 10, the engine derives it); a .pairing.pending left by an older install is inert — the engine never reads it.
 
-# ---- web panel (3.6.0, opt-in; docs/TECHNICAL.md "Web panel") ----
-# An update restarts a running panel so it serves the new binary; it never turns the panel on or off.
+# ---- web panel (auto-enabled on fresh install over HTTP on a random port; set RIFT_PANEL=0 to opt out) ----
+# An update restarts a running panel so it serves the new binary.
 if systemctl is-active -q rift-panel 2>/dev/null; then systemctl restart rift-panel >/dev/null 2>&1 || true; fi
-# Non-interactive installs turn it on only when asked (RIFT_PANEL=1); the interactive Iran wizard asks below.
-if [ "${RIFT_PANEL:-0}" = 1 ] && ! [ -f "$CONF/panel.conf" ]; then "$BIN" panel on ${RIFT_PANEL_DOMAIN:+--domain "$RIFT_PANEL_DOMAIN"} || warn "Web panel could not start (rift panel on)."; echo; fi
+if [ "${RIFT_FROM_MANAGER:-0}" != 1 ] && [ "${RIFT_REQUIRE_SANDBOX:-0}" != 1 ] && [ "${RIFT_PANEL:-1}" != 0 ] && [ ! -f "$CONF/panel.conf" ] && command -v systemctl >/dev/null 2>&1; then
+  panel_args=(on --http --setup)
+  [ -n "${RIFT_PANEL_DOMAIN:-}" ] && panel_args=(on --domain "$RIFT_PANEL_DOMAIN" --setup)
+  if [ -t 0 ] && [ -t 1 ] && [ "${RIFT_YES:-0}" != 1 ]; then
+    RIFT_INSTALL_HANDOFF=1 "$BIN" panel "${panel_args[@]}" || warn "Web panel could not start (rift panel on)."
+  elif [ -t 1 ] && [ -r /dev/tty ] && [ "${RIFT_YES:-0}" != 1 ]; then
+    RIFT_INSTALL_HANDOFF=1 "$BIN" panel "${panel_args[@]}" </dev/tty || warn "Web panel could not start (rift panel on)."
+  else
+    NONINTERACTIVE=1 "$BIN" panel "${panel_args[@]}" || warn "Web panel could not start (rift panel on)."
+  fi
+  echo
+fi
 
 # ---- coming from before 3.6.0: what is new, and the one step left on each side ----
 # Since 4.0.0 a tunnel made before 3.5 links its Kharej by itself once both ends run the new build (the engine
@@ -1137,17 +1143,6 @@ if [ -t 0 ] && [ -t 1 ]; then
            "$BIN" pair-token || warn "No pairing token yet. Later: rift, then t"
            cleanup; exec "$BIN" ;;
         2) save_side iran
-           if ! [ -f "$CONF/panel.conf" ]; then
-             echo
-             printf '  %s?%s Turn on the web panel (password + 2FA, browser dashboard for this server)? %s[Y/n]%s ' "$CYN" "$RST" "$GRY" "$RST"
-             IFS= read -rsn1 a || a=y
-             while IFS= read -rs -t 0.2 -n 1 _; do :; done
-             echo
-             case "$a" in
-               n|N) hint "Later: rift panel on" ;;
-               *) echo; RIFT_INSTALL_HANDOFF=1 "$BIN" panel on || warn "Web panel could not start. Try later: rift panel on" ;;
-             esac
-           fi
            RIFT_INSTALL_HANDOFF=1 "$BIN" add-kharej || true
            cleanup; exec "$BIN" ;;
         3|''|q|Q) break ;;

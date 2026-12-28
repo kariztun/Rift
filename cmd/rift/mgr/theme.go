@@ -48,7 +48,7 @@ func InitColor(useColor bool, ncol int) {
 	case 24:
 		ColorTier = 24
 		CYN, GRN, YEL, RED = "\x1b[38;2;139;124;255m", "\x1b[38;2;52;211;153m", "\x1b[38;2;245;158;11m", "\x1b[38;2;244;63;94m"
-		GRY, SAF, ACCBG = "\x1b[38;2;107;117;134m", "\x1b[38;2;200;244;54m", "\x1b[48;2;29;26;48m"
+		GRY, SAF, ACCBG = "\x1b[38;2;107;117;134m", "\x1b[38;2;200;244;54m", "\x1b[48;2;24;22;44m"
 	case 256:
 		ColorTier = 256
 		CYN, GRN, YEL, RED = "\x1b[38;5;141m", "\x1b[38;5;78m", "\x1b[38;5;214m", "\x1b[38;5;203m"

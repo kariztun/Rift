@@ -17,20 +17,21 @@ import (
 
 // Config is panel.conf. It is NOT a .yml on purpose: the managers list every $CONF/*.yml as a tunnel.
 type Config struct {
-	Port     int
-	Path     string // secret path segment, no slashes
-	Title    string // page title and TOTP issuer; never the product name (no fingerprints)
-	User     string
-	PassHash string // bcrypt
-	TOTP     string // base32 secret; "" = 2FA off
-	TOTPLast int64  // last accepted time step (replay guard)
-	Recovery []string
-	CertFile string
-	KeyFile  string
-	CertKind string   // self (default) | owner | ca | acme: what the certificate is, for Settings and alerts
-	ACMEName string   // the domain or IP the ACME certificate is for (renewal)
-	ACMEAuto bool     // try an ACME certificate for the public IP while on the self-signed one (default on; off once the owner picks a tier)
-	Allow    []string // IP allowlist (CIDRs or single IPs); empty = everyone may reach the sign-in page
+	Port      int
+	Path      string // secret path segment, no slashes
+	Title     string // page title and TOTP issuer; never the product name (no fingerprints)
+	User      string
+	PassHash  string // bcrypt
+	TOTP      string // base32 secret; "" = 2FA off
+	TOTPLast  int64  // last accepted time step (replay guard)
+	Recovery  []string
+	CertFile  string
+	KeyFile   string
+	CertKind  string   // self (default) | owner | ca | acme: what the certificate is, for Settings and alerts
+	ACMEName  string   // the domain or IP the ACME certificate is for (renewal)
+	ACMEAuto  bool     // try an ACME certificate for the public IP while on the self-signed one (default on; off once the owner picks a tier)
+	PlainHTTP bool     // serve plain HTTP on the server IP (http: on); skips TLS cert & ACME
+	Allow     []string // IP allowlist (CIDRs or single IPs); empty = everyone may reach the sign-in page
 
 	// alerts and schedules (phase 3)
 	AlertLoss   float64 // loss % held for 5 min
@@ -89,6 +90,8 @@ func LoadConfig(file string) (*Config, error) {
 			c.ACMEName = v
 		case "acme-auto":
 			c.ACMEAuto = v != "off"
+		case "http":
+			c.PlainHTTP = v == "on" || v == "true" || v == "1"
 		case "allow":
 			c.Allow = splitList(v)
 		case "alert-loss":
@@ -106,6 +109,9 @@ func LoadConfig(file string) (*Config, error) {
 		}
 	}
 	c.defaults()
+	if c.PlainHTTP {
+		c.ACMEAuto = false
+	}
 	if c.Port < 1 || c.Port > 65535 || len(c.Path) < 8 || c.User == "" || c.PassHash == "" {
 		return nil, fmt.Errorf("%s: port, path (8+ chars), user and pass are required", file)
 	}
@@ -141,7 +147,10 @@ func (c *Config) SaveAs(file string) error {
 	if c.ACMEName != "" {
 		fmt.Fprintf(&b, "acme-name: %s\n", c.ACMEName)
 	}
-	if !c.ACMEAuto {
+	if c.PlainHTTP {
+		b.WriteString("http: on\n")
+		b.WriteString("acme-auto: off\n")
+	} else if !c.ACMEAuto {
 		b.WriteString("acme-auto: off\n")
 	}
 	if len(c.Allow) > 0 {

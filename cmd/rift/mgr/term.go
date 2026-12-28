@@ -290,6 +290,48 @@ func Ask(prompt, def string) string {
 	return ReplyV
 }
 
+// AskSecret prompts for a secret (such as a password), echoing '•' for each
+// printable byte entered. Empty Enter returns "" (NonInteractive also returns "").
+func AskSecret(prompt, defHint string) string {
+	if NonInteractive {
+		ReplyV = ""
+		return ""
+	}
+	dpart := ""
+	if defHint != "" {
+		dpart = " " + GRY + "[" + defHint + "]" + RST
+	}
+	fmt.Fprintf(Stdout, "  %s?%s %s%s %s›%s ", CYN, RST, prompt, dpart, GRY, RST)
+	var sb strings.Builder
+	for {
+		b, ok := keyByte()
+		if !ok {
+			fmt.Fprintln(Stdout)
+			break
+		}
+		if b == '\r' || b == '\n' {
+			fmt.Fprintln(Stdout)
+			break
+		}
+		if b == 0x7f || b == 0x08 {
+			if sb.Len() > 0 {
+				s := sb.String()
+				sb.Reset()
+				sb.WriteString(s[:len(s)-1])
+				fmt.Fprint(Stdout, "\b \b")
+			}
+			continue
+		}
+		if b == 0x1b || b < 0x20 {
+			continue
+		}
+		sb.WriteByte(b)
+		fmt.Fprint(Stdout, "•")
+	}
+	ReplyV = strings.TrimSpace(sb.String())
+	return ReplyV
+}
+
 // AskOK mirrors ask_ok(): up to 3 tries; validator prints its own error.
 func AskOK(prompt, def string, validator func(string) bool) bool {
 	if NonInteractive {

@@ -37,13 +37,13 @@ func (s *Server) apiLiveR(c *call)     { s.apiLive(c.w, c.r) }
 
 func (s *Server) apiLogout(c *call) {
 	s.g.drop(c.r)
-	setCookie(c.w, s.cookiePath(), "", -1)
+	setCookie(c.w, s.cookiePath(), "", -1, !s.conf().PlainHTTP)
 	c.ok(map[string]bool{"ok": true})
 }
 
 func (s *Server) apiLogoutAll(c *call) {
 	s.g.dropAll()
-	setCookie(c.w, s.cookiePath(), "", -1)
+	setCookie(c.w, s.cookiePath(), "", -1, !s.conf().PlainHTTP)
 	s.audit(c, "sign out everywhere", "", "ok")
 	c.ok(map[string]bool{"ok": true})
 }

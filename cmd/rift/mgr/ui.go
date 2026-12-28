@@ -127,26 +127,13 @@ func Grad(s string, width int) string {
 
 // ---- wordmark ----
 
-var wordmarkFont = map[rune][5]string{
-	'R': {"███████ ", "██    ██", "███████ ", "██   ██ ", "██    ██"},
-	'I': {"██████", "  ██  ", "  ██  ", "  ██  ", "██████"},
-	'F': {"████████", "██      ", "██████  ", "██      ", "██      "},
-	'T': {"████████", "   ██   ", "   ██   ", "   ██   ", "   ██   "},
-}
-
-// Wordmark returns the five rows of the big RIFT mark (uncoloured).
-func Wordmark() [5]string {
-	var rows [5]string
-	for i, c := range "RIFT" {
-		g := wordmarkFont[c]
-		for r := 0; r < 5; r++ {
-			if i > 0 {
-				rows[r] += " "
-			}
-			rows[r] += g[r]
-		}
+// Wordmark returns the lightweight three-row Rift Split-Prism mark (exact 20 runes per row).
+func Wordmark() [3]string {
+	return [3]string{
+		"◢◤  █▀▄  █  █▀▀  ▀█▀",
+		"◥◣  █▀▄  █  █▀    █ ",
+		"    ▀ ▀  ▀  ▀     ▀ ",
 	}
-	return rows
 }
 
 // Badge is a solid accent label (version badge); plain "[x]" without colour.
@@ -154,12 +141,12 @@ func Badge(s string) string {
 	if ColorTier == 0 {
 		return "[" + s + "]"
 	}
-	bg := "\x1b[46m\x1b[30m"
+	bg := "\x1b[45m\x1b[30m"
 	switch ColorTier {
 	case 24:
-		bg = "\x1b[48;2;46;196;182m\x1b[38;2;6;42;39m"
+		bg = "\x1b[48;2;139;124;255m\x1b[38;2;11;14;20m"
 	case 256:
-		bg = "\x1b[48;5;37m\x1b[38;5;16m"
+		bg = "\x1b[48;5;141m\x1b[38;5;16m"
 	}
 	return bg + BOLD + " " + s + " " + RST
 }
@@ -187,13 +174,17 @@ func Title(w io.Writer, title, meta string) {
 	fmt.Fprintf(w, "  %s%s%s\n\n", BOLD, title, RST)
 }
 
-// Keys prints the dim key line at the bottom of a screen: pairs of key, label.
+// Keys prints the crisp key legend at the bottom of a screen: pairs of key, label.
 func Keys(w io.Writer, pairs ...string) {
 	var parts []string
 	for i := 0; i+1 < len(pairs); i += 2 {
-		parts = append(parts, pairs[i]+" "+pairs[i+1])
+		parts = append(parts, CYN+pairs[i]+RST+" "+GRY+pairs[i+1]+RST)
 	}
-	fmt.Fprintf(w, "\n  %s%s%s\n", GRY, strings.Join(parts, "   "), RST)
+	sep := "   "
+	if ColorTier > 0 {
+		sep = GRY + "  ·  " + RST
+	}
+	fmt.Fprintf(w, "\n  %s\n", strings.Join(parts, sep))
 }
 
 // ---- the selectable list ----
@@ -305,14 +296,18 @@ func drawItems(w io.Writer, items []Item, sel int) {
 	}
 	for i, it := range items {
 		pad := rep(" ", lw-rlen(it.Label)+3)
+		k := itemKey(items, i)
 		hk := ""
-		if k := itemKey(items, i); k != "" {
-			hk = k + "  "
+		hkSel := ""
+		if k != "" {
+			hk = k + "   "
+			hkSel = "[" + k + "]  "
 		} else if anyKey { // a keyless row (gre, ipip after 1-9) keeps the label column
-			hk = "   "
+			hk = "    "
+			hkSel = "     "
 		}
 		if i == sel {
-			row := " " + CYN + "❯" + RST + " " + CYN + hk + RST + BOLD + CYN + it.Label + RST + pad + GRY + it.Desc + RST
+			row := " " + CYN + "▎" + RST + " " + CYN + hkSel + RST + BOLD + it.Label + RST + pad + GRY + it.Desc + RST
 			if n := width - rlen(row); n > 0 {
 				row += rep(" ", n)
 			}

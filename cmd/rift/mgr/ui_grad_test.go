@@ -122,10 +122,10 @@ func TestBannerTruecolor(t *testing.T) {
 	if !strings.Contains(out, "\x1b[38;2;120;107;219m") {
 		t.Errorf("banner top-row sheen missing:\n%q", out)
 	}
-	if !strings.Contains(out, "\x1b[38;2;172;210;46m█") { // top row right edge of T hits shaded lime
+	if !strings.Contains(out, "\x1b[38;2;172;210;46m▀") { // top row right edge of T hits shaded lime
 		t.Errorf("banner top-row lime missing:\n%q", out)
 	}
-	if !strings.Contains(out, "\x1b[38;2;199;238;90m█") { // bottom row stem of T hits full-strength lime ramp
+	if !strings.Contains(out, "\x1b[38;2;200;241;75m▀") { // bottom row stem of T hits full-strength lime ramp
 		t.Errorf("banner bottom-row lime missing:\n%q", out)
 	}
 }

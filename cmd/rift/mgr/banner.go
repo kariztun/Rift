@@ -13,28 +13,28 @@ var Ver string
 const MetaTelegram = "@kariztun"
 
 // Tagline sits next to the version badge under the wordmark.
-const Tagline = "Tunnels that get through"
+const Tagline = "Spatial tunnel engine"
 
 // introDone: only the first full page animates.
 var introDone bool
 
-// wordmarkMinCols is the narrowest terminal that gets the big mark; narrower
+// wordmarkMinCols is the narrowest terminal that gets the compact prism mark; narrower
 // ones (phone SSH apps) get the one-line form.
-const wordmarkMinCols = 60
+const wordmarkMinCols = 44
 
-// Banner draws the gradient RIFT wordmark. anim reveals it left to right once
-// (6 frames, about 0.2 s). Below wordmarkMinCols it is one line.
+// Banner draws the lightweight 3-row gradient RIFT prism mark. anim reveals it left to right once
+// (4 frames, ~80 ms). Below wordmarkMinCols it is one line.
 func Banner(anim bool) {
 	if TermCols() < wordmarkMinCols {
-		fmt.Fprintf(Stdout, "  %s %sRift%s\n", Grad("◆", 1), BOLD, RST)
+		fmt.Fprintf(Stdout, "  %s %sRift%s\n", Grad("◈", 1), BOLD, RST)
 		return
 	}
 	rows := Wordmark()
 	w := len([]rune(rows[0]))
 	if anim && UseAnim && IsTTY {
 		CurHide()
-		for f := 1; f <= 6; f++ {
-			cut := w * f / 6
+		for f := 1; f <= 4; f++ {
+			cut := w * f / 4
 			shown := make([]string, len(rows))
 			for i, r := range rows {
 				shown[i] = string([]rune(r)[:cut])
@@ -42,9 +42,9 @@ func Banner(anim bool) {
 			for _, r := range GradRows(shown, w) {
 				fmt.Fprintf(Stdout, "  %s%s\n", r, EL)
 			}
-			if f < 6 {
-				time.Sleep(35 * time.Millisecond)
-				fmt.Fprint(Stdout, "\r\x1b[5A")
+			if f < 4 {
+				time.Sleep(20 * time.Millisecond)
+				fmt.Fprint(Stdout, "\r\x1b[3A")
 			}
 		}
 		CurShow()

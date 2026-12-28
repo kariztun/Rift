@@ -699,7 +699,7 @@ func (s *Server) schedule(ctx context.Context) {
 		// 2026-12-05). It asks Let's Encrypt for a certificate for this server's public IP by itself, first a
 		// minute after start and then every 6 hours until one is issued; the renewal above keeps it. Choosing
 		// the self-signed certificate in Settings turns this off (acme-auto: off).
-		if cfg.CertKind == "self" && cfg.ACMEAuto && now.Sub(time.Unix(st.ACME, 0)) >= 6*time.Hour {
+		if !cfg.PlainHTTP && cfg.CertKind == "self" && cfg.ACMEAuto && now.Sub(time.Unix(st.ACME, 0)) >= 6*time.Hour {
 			if cfg.ACMEName != "" { // the domain picked at `panel on` whose certificate did not come through yet
 				st.ACME = now.Unix()
 				save()

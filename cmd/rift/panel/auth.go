@@ -317,9 +317,9 @@ func useRecovery(c *Config, code string) bool {
 	return false
 }
 
-func setCookie(w http.ResponseWriter, path, val string, maxAge int) {
+func setCookie(w http.ResponseWriter, path, val string, maxAge int, secure bool) {
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: val, Path: path, MaxAge: maxAge,
-		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode})
 }
 
 func (g *guard) recentFails(now time.Time, d time.Duration) int {

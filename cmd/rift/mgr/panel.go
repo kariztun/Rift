@@ -35,14 +35,50 @@ func panelCmd(args []string) int {
 	}
 	switch sub {
 	case "on":
-		dom := ""
-		if len(args) > 2 && args[1] == "--domain" {
-			dom = strings.ToLower(strings.TrimSpace(args[2]))
-			if !panelDomainOK(dom) {
+		opts := panelEnableOpts{PlainHTTP: true, Prompt: IsTTY && !NonInteractive && inIsTTY()}
+		for i := 1; i < len(args); i++ {
+			switch args[i] {
+			case "--domain":
+				if i+1 >= len(args) {
+					fmt.Fprintln(Stderr, "usage: rift panel on [--http | --https] [--domain NAME] [--user U] [--pass P] [--setup]")
+					return 2
+				}
+				i++
+				dom := strings.ToLower(strings.TrimSpace(args[i]))
+				if !panelDomainOK(dom) {
+					return 2
+				}
+				opts.Domain = dom
+				opts.PlainHTTP = false
+				opts.ForceHTTPS = true
+			case "--http":
+				opts.PlainHTTP = true
+				opts.ForceHTTPS = false
+			case "--https":
+				opts.PlainHTTP = false
+				opts.ForceHTTPS = true
+			case "--user":
+				if i+1 >= len(args) {
+					fmt.Fprintln(Stderr, "usage: rift panel on [--http | --https] [--domain NAME] [--user U] [--pass P] [--setup]")
+					return 2
+				}
+				i++
+				opts.User = strings.TrimSpace(args[i])
+			case "--pass":
+				if i+1 >= len(args) {
+					fmt.Fprintln(Stderr, "usage: rift panel on [--http | --https] [--domain NAME] [--user U] [--pass P] [--setup]")
+					return 2
+				}
+				i++
+				opts.Pass = args[i]
+			case "--setup":
+				opts.Setup = true
+			default:
+				fmt.Fprintln(Stderr, "usage: rift panel on [--http | --https] [--domain NAME] [--user U] [--pass P] [--setup]")
 				return 2
 			}
 		}
-		return b2i(panelEnable(dom))
+		return b2i(panelEnableWithOpts(opts))
 	case "off":
 		return b2i(panelDisable(len(args) > 1 && args[1] == "--forget"))
 	case "url", "status", "":
@@ -54,7 +90,7 @@ func panelCmd(args []string) int {
 	case "2fa-reset":
 		return b2i(panel2FAReset())
 	default:
-		fmt.Fprintln(Stderr, "usage: rift panel on [--domain NAME] | off [--forget] | url | status | reset | 2fa | 2fa-reset")
+		fmt.Fprintln(Stderr, "usage: rift panel on [--http | --https] [--domain NAME] [--user U] [--pass P] [--setup] | off [--forget] | url | status | reset | 2fa | 2fa-reset")
 		return 2
 	}
 }
@@ -73,6 +109,30 @@ func randLetters(n int) string {
 	return string(b)
 }
 
+// randCred generates a cryptographically random n-character credential avoiding ambiguous chars (0/o/O/1/l/I).
+func randCred(n int, withUpper bool) string {
+	alpha := "abcdefghjkmnpqrstuvwxyz23456789"
+	if withUpper {
+		alpha = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	}
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = alpha[randInt(0, len(alpha))]
+	}
+	return string(b)
+}
+
+func validPanelUser(u string) bool {
+	if u == "" {
+		return true // empty means auto-generate
+	}
+	if len(u) > 64 || strings.ContainsAny(u, " \t\r\n:") {
+		Err("Username cannot contain spaces or ':' (max 64 chars).")
+		return false
+	}
+	return true
+}
+
 // panelPickPort: random 20000-60000, free, and not a known x-ui/3x-ui default (plan D7).
 func panelPickPort() int {
 	avoid := map[int]bool{54321: true, 2053: true, 2083: true, 2087: true, 2096: true, 8443: true, 20000: true}
@@ -85,25 +145,103 @@ func panelPickPort() int {
 	return randInt(20000, 60001)
 }
 
-// panelEnable writes the config on first use (random port, secret path, username and password, printed once),
-// makes the certificate, writes and starts the unit, opens the port. Running it again keeps the credentials.
+type panelEnableOpts struct {
+	PlainHTTP  bool
+	ForceHTTPS bool
+	Domain     string
+	User       string
+	Pass       string
+	Setup      bool
+	Prompt     bool
+}
+
+// resolvePanelCreds collects or auto-generates (7-char) panel credentials.
+func resolvePanelCreds(opts panelEnableOpts, useHTTP bool) (user, pass string, genUser, genPass, ok bool) {
+	user = strings.TrimSpace(opts.User)
+	if user != "" {
+		if !validPanelUser(user) {
+			return "", "", false, false, false
+		}
+	} else if opts.Prompt {
+		modeLbl := "HTTP · random port"
+		if !useHTTP {
+			modeLbl = "HTTPS · random port"
+		}
+		fmt.Fprintln(Stdout)
+		fmt.Fprintf(Stdout, "  %s%sWeb Panel Setup%s  %s(%s)%s\n", BOLD, CYN, RST, GRY, modeLbl, RST)
+		Hint("Press Enter to auto-generate a 7-character value.")
+		for t := 0; t < 3; t++ {
+			u := Ask("Web panel username "+GRY+"[Enter = auto 7-char]"+RST, "")
+			if validPanelUser(u) {
+				user = u
+				break
+			}
+		}
+	}
+	if user == "" {
+		user = randCred(7, false)
+		genUser = true
+	}
+
+	pass = opts.Pass
+	if pass == "" && opts.Prompt {
+		pass = AskSecret("Web panel password", "Enter = auto 7-char")
+	}
+	if pass == "" {
+		pass = randCred(7, true)
+		genPass = true
+	}
+	return user, pass, genUser, genPass, true
+}
+
+// panelEnable enables the web panel with defaults (plain HTTP on server IP + random port when domain is empty).
 func panelEnable(domain string) bool {
+	return panelEnableWithOpts(panelEnableOpts{
+		PlainHTTP:  domain == "",
+		ForceHTTPS: domain != "",
+		Domain:     domain,
+		Prompt:     IsTTY && !NonInteractive && inIsTTY(),
+	})
+}
+
+// panelEnableWithOpts writes panel.conf on first use (random port, secret path, prompted or 7-char auto credentials),
+// optionally generates TLS certs when PlainHTTP is false, starts rift-panel.service, opens its port, and displays
+// only the URL plus any auto-generated credentials.
+func panelEnableWithOpts(opts panelEnableOpts) bool {
 	cfg, err := panel.LoadConfig(panelConf())
 	pass := ""
+	genUser := false
+	genPass := false
+	created := false
 	if err != nil {
 		if _, statErr := os.Stat(panelConf()); statErr == nil {
 			Err("Cannot read " + panelConf() + ": " + err.Error())
 			return false
 		}
+		created = true
 		host, _ := os.Hostname()
-		pass = panel.RandToken(15)
+		useHTTP := opts.PlainHTTP && !opts.ForceHTTPS && opts.Domain == ""
+		var user string
+		var ok bool
+		user, pass, genUser, genPass, ok = resolvePanelCreds(opts, useHTTP)
+		if !ok {
+			return false
+		}
+
 		h, herr := panel.HashPassword(pass)
 		if herr != nil {
 			Err("Could not hash the password: " + herr.Error())
 			return false
 		}
-		cfg = &panel.Config{Port: panelPickPort(), Path: panel.RandToken(16), Title: orStr(host, "server"),
-			User: randLetters(8), PassHash: h, ACMEAuto: true}
+		cfg = &panel.Config{
+			Port:      panelPickPort(),
+			Path:      panel.RandToken(16),
+			Title:     orStr(host, "server"),
+			User:      user,
+			PassHash:  h,
+			PlainHTTP: useHTTP,
+			ACMEAuto:  !useHTTP,
+		}
 		_ = os.MkdirAll(P.Conf, 0o755)
 		if err := cfg.SaveAs(panelConf()); err != nil {
 			Err("Could not write " + panelConf() + ": " + err.Error())
@@ -114,17 +252,19 @@ func panelEnable(domain string) bool {
 			return false
 		}
 	}
-	if err := panel.EnsureCert(cfg.CertFile, cfg.KeyFile, panelIPs()); err != nil {
-		Err("Could not make the certificate: " + err.Error())
-		return false
-	}
-	if pass != "" { // first time: the address, then a real certificate for it before the credentials are shown
-		if domain == "" && IsTTY && !NonInteractive && Confirm("Reach the panel by a domain name instead of this server's IP?", false) {
-			if AskOK("Domain (its A record must point at "+orStr(publicIP(), "this server")+")", "", panelDomainOK) {
-				domain = strings.ToLower(ReplyV)
-			}
+	if !cfg.PlainHTTP {
+		if err := panel.EnsureCert(cfg.CertFile, cfg.KeyFile, panelIPs()); err != nil {
+			Err("Could not make the certificate: " + err.Error())
+			return false
 		}
-		panelFirstCert(cfg, domain)
+		if created {
+			if opts.Domain == "" && opts.Prompt && Confirm("Reach the panel by a domain name instead of this server's IP?", false) {
+				if AskOK("Domain (its A record must point at "+orStr(publicIP(), "this server")+")", "", panelDomainOK) {
+					opts.Domain = strings.ToLower(ReplyV)
+				}
+			}
+			panelFirstCert(cfg, opts.Domain)
+		}
 	}
 	ud := unitDir()
 	_ = os.MkdirAll(ud, 0o755)
@@ -143,21 +283,33 @@ func panelEnable(domain string) bool {
 	fwOpen(strconv.Itoa(cfg.Port) + "/tcp")
 	Ok("Web panel is on.")
 	if os.Getenv("RIFT_INSTALL_HANDOFF") == "1" {
-		twofa := "off · turn it on in the panel (Settings) or with `" + P.Self + " panel 2fa`"
+		twofa := "off · `" + P.Self + " panel 2fa`"
 		if cfg.TOTP != "" {
 			twofa = "on"
 		}
 		saveFirstOpen(func(f *firstOpenInfo) {
 			f.Installed = true
 			f.PanelURL = panelURL(cfg)
-			f.PanelUser = cfg.User
-			if pass != "" {
+			f.ShowUser = genUser
+			f.ShowPass = genPass
+			if genUser {
+				f.PanelUser = cfg.User
+			} else {
+				f.PanelUser = ""
+			}
+			if genPass {
 				f.PanelPass = pass
+			} else {
+				f.PanelPass = ""
 			}
 			f.Panel2FA = twofa
 		})
 	}
-	panelPrint(cfg, pass)
+	if created {
+		panelPrintSetup(cfg, genUser, genPass, pass)
+	} else {
+		panelPrint(cfg, "")
+	}
 	return true
 }
 
@@ -169,6 +321,8 @@ type firstOpenInfo struct {
 	PanelURL   string `json:"panel_url,omitempty"`
 	PanelUser  string `json:"panel_user,omitempty"`
 	PanelPass  string `json:"panel_pass,omitempty"`
+	ShowUser   bool   `json:"show_user,omitempty"`
+	ShowPass   bool   `json:"show_pass,omitempty"`
 	Panel2FA   string `json:"panel_2fa,omitempty"`
 }
 
@@ -216,9 +370,11 @@ func renderFirstOpenFooter(w io.Writer, f *firstOpenInfo) {
 	if f.PanelURL != "" {
 		fmt.Fprintln(w)
 		fmt.Fprintf(w, "  %sAddress%s   %s%s%s\n", GRY, RST, BOLD, f.PanelURL, RST)
-		fmt.Fprintf(w, "  %sUsername%s  %s\n", GRY, RST, f.PanelUser)
-		if f.PanelPass != "" {
-			fmt.Fprintf(w, "  %sPassword%s  %s%s%s   %s(shown once; `%s panel reset` makes a new one)%s\n", GRY, RST, BOLD+YEL, f.PanelPass, RST, GRY, P.Self, RST)
+		if f.ShowUser && f.PanelUser != "" {
+			fmt.Fprintf(w, "  %sUsername%s  %s%s%s  %s(auto-generated)%s\n", GRY, RST, BOLD+CYN, f.PanelUser, RST, GRY, RST)
+		}
+		if f.ShowPass && f.PanelPass != "" {
+			fmt.Fprintf(w, "  %sPassword%s  %s%s%s  %s(auto-generated · shown once; `%s panel reset` makes a new one)%s\n", GRY, RST, BOLD+YEL, f.PanelPass, RST, GRY, P.Self, RST)
 		}
 		if f.Panel2FA != "" {
 			fmt.Fprintf(w, "  %s2FA%s       %s\n", GRY, RST, f.Panel2FA)
@@ -272,38 +428,63 @@ func firstIP(l []net.IP) net.IP {
 
 func panelURL(cfg *panel.Config) string {
 	host := orStr(publicIP(), "SERVER-IP")
-	if cfg.ACMEName != "" && net.ParseIP(cfg.ACMEName) == nil {
+	scheme := "https"
+	if cfg.PlainHTTP {
+		scheme = "http"
+	} else if cfg.ACMEName != "" && net.ParseIP(cfg.ACMEName) == nil {
 		host = cfg.ACMEName
 	}
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
-	return fmt.Sprintf("https://%s:%d/%s/", host, cfg.Port, cfg.Path)
+	return fmt.Sprintf("%s://%s:%d/%s/", scheme, host, cfg.Port, cfg.Path)
+}
+
+// panelPrintSetup shows the post-setup panel card: Address always; Username and Password ONLY when auto-generated.
+func panelPrintSetup(cfg *panel.Config, genUser, genPass bool, pass string) {
+	u := panelURL(cfg)
+	lines := []string{
+		KV(9, "Address", BOLD+u+RST),
+	}
+	if genUser {
+		lines = append(lines, KV(9, "Username", BOLD+CYN+cfg.User+RST+"  "+GRY+"(auto-generated)"+RST))
+	}
+	if genPass && pass != "" {
+		lines = append(lines, KV(9, "Password", BOLD+YEL+pass+RST+"  "+GRY+"(auto-generated · shown once)"+RST))
+	}
+	fmt.Fprintln(Stdout)
+	Box(Stdout, "Web Panel", lines...)
+	fmt.Fprintln(Stdout)
 }
 
 // panelPrint shows how to reach the panel. pass is printed only when it was just made (it is stored hashed).
 func panelPrint(cfg *panel.Config, pass string) {
 	u := panelURL(cfg)
-	fmt.Fprintln(Stdout)
-	fmt.Fprintf(Stdout, "  %sAddress%s   %s%s%s\n", GRY, RST, BOLD, u, RST)
-	fmt.Fprintf(Stdout, "  %sUsername%s  %s\n", GRY, RST, cfg.User)
-	if pass != "" {
-		fmt.Fprintf(Stdout, "  %sPassword%s  %s%s%s   %s(shown once; `%s panel reset` makes a new one)%s\n", GRY, RST, BOLD+YEL, pass, RST, GRY, P.Self, RST)
-	} else { // stored hashed, so it cannot be shown again
-		fmt.Fprintf(Stdout, "  %sPassword%s  %sthe one shown when the panel was first turned on; forgot it? `%s panel reset`%s\n", GRY, RST, GRY, P.Self, RST)
+	lines := []string{
+		KV(9, "Address", BOLD+u+RST),
+		KV(9, "Username", cfg.User),
 	}
-	twofa := "off · turn it on in the panel (Settings) or with `" + P.Self + " panel 2fa`"
+	if pass != "" {
+		lines = append(lines, KV(9, "Password", BOLD+YEL+pass+RST+"  "+GRY+"(shown once; `"+P.Self+" panel reset` makes a new one)"+RST))
+	} else {
+		lines = append(lines, KV(9, "Password", GRY+"set on setup (forgot? `"+P.Self+" panel reset`)"+RST))
+	}
+	twofa := "off · `" + P.Self + " panel 2fa`"
 	if cfg.TOTP != "" {
 		twofa = "on"
 	}
-	fmt.Fprintf(Stdout, "  %s2FA%s       %s\n", GRY, RST, twofa)
-	if fp := panel.CertFingerprint(cfg.CertFile); fp != "" && cfg.CertKind != "acme" {
-		fmt.Fprintf(Stdout, "  %sCertificate SHA-256%s\n  %s\n", GRY, RST, fp)
-		Hint("The browser warns once (the certificate is made on this server). Check its SHA-256 matches the one above.")
-	}
-	if q, err := panel.EncodeQR(u); err == nil && IsTTY {
-		fmt.Fprintln(Stdout)
-		fmt.Fprint(Stdout, q.Terminal())
+	lines = append(lines, KV(9, "2FA", twofa))
+	fmt.Fprintln(Stdout)
+	Box(Stdout, "Web Panel", lines...)
+	if !cfg.PlainHTTP {
+		if fp := panel.CertFingerprint(cfg.CertFile); fp != "" && cfg.CertKind != "acme" {
+			fmt.Fprintf(Stdout, "  %sCertificate SHA-256%s\n  %s\n", GRY, RST, fp)
+			Hint("The browser warns once (the certificate is made on this server). Check its SHA-256 matches the one above.")
+		}
+		if q, err := panel.EncodeQR(u); err == nil && IsTTY {
+			fmt.Fprintln(Stdout)
+			fmt.Fprint(Stdout, q.Terminal())
+		}
 	}
 	fmt.Fprintln(Stdout)
 }

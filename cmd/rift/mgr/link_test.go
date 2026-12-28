@@ -294,6 +294,8 @@ func TestFirstOpenHandoff(t *testing.T) {
 		f.PanelURL = "https://185.194.37.233:56517/abc/"
 		f.PanelUser = "ythdgsuw"
 		f.PanelPass = "4awVd8y7N2OdXeF2r9bh"
+		f.ShowUser = true
+		f.ShowPass = true
 		f.Panel2FA = "off · turn it on in the panel (Settings) or with `rift panel 2fa`"
 	})
 	saveFirstOpen(func(f *firstOpenInfo) {

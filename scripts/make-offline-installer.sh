@@ -302,10 +302,28 @@ restart_services_note() {
     if [ ! -f "$CONF/.boost-off" ] && ! is_container_host; then
       "$TARGET" boost auto >/dev/null 2>&1 || true
     fi
-    echo "Rift $label installed and riftd.service is active. Run 'rift' to open the manager or 'rift panel on' for the web panel."
+    if [ ! -f "$CONF/panel.conf" ] && [ "${RIFT_PANEL:-1}" != "0" ]; then
+      if [ -t 0 ] && [ -t 1 ] && [ "${RIFT_YES:-0}" != "1" ]; then
+        "$TARGET" panel on --http --setup || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
+      elif [ -t 1 ] && [ -r /dev/tty ] && [ "${RIFT_YES:-0}" != "1" ]; then
+        "$TARGET" panel on --http --setup </dev/tty || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
+      else
+        NONINTERACTIVE=1 "$TARGET" panel on --http --setup || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
+      fi
+    fi
+    echo "Rift $label installed and riftd.service is active. Run 'rift' to open the manager."
   elif [ "$is_install" = "1" ]; then
     if [ ! -f "$CONF/.boost-off" ] && ! is_container_host; then
       "$TARGET" boost auto >/dev/null 2>&1 || true
+    fi
+    if [ ! -f "$CONF/panel.conf" ] && [ "${RIFT_PANEL:-1}" != "0" ]; then
+      if [ -t 0 ] && [ -t 1 ] && [ "${RIFT_YES:-0}" != "1" ]; then
+        "$TARGET" panel on --http --setup || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
+      elif [ -t 1 ] && [ -r /dev/tty ] && [ "${RIFT_YES:-0}" != "1" ]; then
+        "$TARGET" panel on --http --setup </dev/tty || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
+      else
+        NONINTERACTIVE=1 "$TARGET" panel on --http --setup || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
+      fi
     fi
     echo "Rift $label installed (per-unit mode; rift@.service ready). Run 'rift' to open the manager."
   else

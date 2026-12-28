@@ -45,7 +45,7 @@ func TestBannerNarrowFallback(t *testing.T) {
 	t.Setenv("COLUMNS", "40")
 	InitColor(false, 8)
 	out := capture(t, func() { Banner(false) })
-	if !strings.Contains(out, "◆ Rift") || strings.Contains(out, "██") {
+	if !strings.Contains(out, "◈ Rift") || strings.Contains(out, "█") {
 		t.Errorf("narrow fallback wrong:\n%s", out)
 	}
 }
@@ -97,8 +97,8 @@ func TestBannerAnimationFrames(t *testing.T) {
 	UseAnim, IsTTY, EL = true, true, "\x1b[K"
 	defer func() { UseAnim, IsTTY, EL = false, false, "" }()
 	out := capture(t, func() { Banner(true) })
-	if n := strings.Count(out, "\r\x1b[5A"); n != 5 {
-		t.Errorf("expected 5 cursor-returns between 6 frames, got %d", n)
+	if n := strings.Count(out, "\r\x1b[3A"); n != 3 {
+		t.Errorf("expected 3 cursor-returns between 4 frames, got %d", n)
 	}
 	if !strings.Contains(out, Wordmark()[0]) {
 		t.Errorf("last frame must be the whole mark:\n%s", out)
