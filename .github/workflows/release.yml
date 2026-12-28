@@ -18,6 +18,7 @@ jobs:
         run: test -z "$(gofmt -l cmd internal rift testbench)"
       - run: bash -n install.sh
       - run: bash -n build.sh
+      - run: bash -n scripts/make-offline-installer.sh
       - name: version matches tag
         run: |
           v=$(sed -n 's/^const Version = "\([^"]*\)".*/\1/p' rift/version.go)
@@ -97,6 +98,15 @@ jobs:
         run: |
           test -f dist/install.sh || { echo "::error::dist/install.sh missing — build.sh must copy install.sh into dist/ so the release ships the installer"; exit 1; }
           grep -q ' install.sh$' dist/SHA256SUMS || { echo "::error::dist/SHA256SUMS does not cover install.sh — the signed list must include the installer"; exit 1; }
+      - name: offline installers exist and are in the signed checksum list
+        run: |
+          v=$(sed -n 's/^const Version = "\([^"]*\)".*/\1/p' rift/version.go)
+          for a in amd64 arm64; do
+            f="rift-v$v-installer-$a.sh"
+            test -f "dist/$f" || { echo "::error::dist/$f missing"; exit 1; }
+            grep -q " $f$" dist/SHA256SUMS || { echo "::error::dist/SHA256SUMS does not cover $f"; exit 1; }
+            bash -n "dist/$f"
+          done
       # every release must carry a verifiable signature: the installer (and RIFT_PROXY users especially) refuses
       # a download whose SHA256SUMS it cannot check
       - run: 'test -f dist/SHA256SUMS.sig || { echo "::error::dist/SHA256SUMS.sig missing — set the RIFT_SIGN_KEY secret (RSA PEM)"; exit 1; }'

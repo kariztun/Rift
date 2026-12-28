@@ -2,6 +2,7 @@
 # Reproducible Rift build: static linux/amd64 and linux/arm64 binaries in dist/ with a .sha256 next to each.
 # `windows` builds rift-windows-amd64.exe (no ICMP) on request only: releases are Linux-only since 4.5.1.
 # Also builds the rprobe path prober as rift-rprobe-linux-{amd64,arm64} (and -windows-amd64.exe with `windows`).
+# Builds self-extracting offline installers as rift-v<ver>-installer-{amd64,arm64}.sh (set RIFT_NO_OFFLINE=1 to skip).
 # install.sh ships in dist/ too, so the signed SHA256SUMS covers the installer that runs as root.
 # Usage: build.sh [amd64|arm64|windows ...]   (default: amd64 arm64)
 # Go: `go` on PATH (or $GO).
@@ -41,16 +42,27 @@ for a in $ARCHES; do
   printf '%s  %s\n' "$sum" "${out##*/}" > "$out.sha256"
   echo "rprobe $VER $os/$arch $sum"
 done
+# Build self-extracting offline installers for Linux targets (rift + rprobe + systemd single-daemon setup).
+if [ "${RIFT_NO_OFFLINE:-0}" != "1" ]; then
+  for a in $ARCHES; do
+    case "$a" in
+      amd64|arm64)
+        sh "$HERE/scripts/make-offline-installer.sh" "$VER" "$a" "dist/rift-linux-$a" "dist/rift-rprobe-linux-$a" "dist/rift-v$VER-installer-$a.sh" || { echo "BUILD_FAIL offline-installer $a"; exit 1; }
+        ;;
+    esac
+  done
+fi
 # The installer is a release asset too: rift update fetches install.sh from the release and verifies it
 # against the signed SHA256SUMS, so keep it in dist/ before the checksums are made.
 cp install.sh dist/install.sh
 # The release's signed checksum list: install.sh verifies the RSA signature against the public key baked into it,
 # so a download that went through RIFT_PROXY (or any tampered copy) cannot pair a swapped binary with its own
 # checksum. RIFT_SIGN_KEY: the private PEM itself (the release workflow passes the secret's contents) or a path to it.
+# Normalize Windows Git Bash's binary marker (' *') to standard GNU two-space ('  ') format.
 if command -v sha256sum >/dev/null 2>&1; then
-  (cd dist && sha256sum rift-* install.sh | grep -v '\.sha256$' > SHA256SUMS)
+  (cd dist && sha256sum rift-* install.sh | grep -v '\.sha256$' | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /' > SHA256SUMS)
 elif command -v shasum >/dev/null 2>&1; then
-  (cd dist && shasum -a 256 rift-* install.sh | grep -v '\.sha256$' > SHA256SUMS)
+  (cd dist && shasum -a 256 rift-* install.sh | grep -v '\.sha256$' | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /' > SHA256SUMS)
 fi
 if [ -f dist/SHA256SUMS ] && [ -n "${RIFT_SIGN_KEY:-}" ]; then
   key=$RIFT_SIGN_KEY

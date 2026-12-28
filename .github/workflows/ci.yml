@@ -24,6 +24,7 @@ jobs:
       - run: go test -count=1 ./cmd/...
       - run: bash -n install.sh
       - run: bash -n build.sh
+      - run: bash -n scripts/make-offline-installer.sh
       - run: bash -n bench/gate.sh
       - run: python3 testbench/emulate_dpi.py --self-test
       - run: GOOS=windows GOARCH=amd64 go build ./...

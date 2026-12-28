@@ -18,7 +18,7 @@
 #   RIFT_SKIP_CHECKSUM=1              install a local dist/ binary that has no .sha256 file
 #   RIFT_NO_ANIM=1                    no animations (also automatic when output is not a terminal)
 #   NO_COLOR=1                       no colours
-# Installs: /usr/local/bin/rift, /usr/local/bin/rift-manager -> /usr/local/bin/rift (compat symlink),
+# Installs: /usr/local/bin/rift, /usr/local/bin/rprobe, /usr/local/bin/rift-manager -> /usr/local/bin/rift (compat symlink),
 #           /etc/systemd/system/riftd.service, /etc/systemd/system/rift@.service, /etc/rift/
 set -uo pipefail
 shopt -s extglob
@@ -26,11 +26,17 @@ shopt -s extglob
 REPO=${RIFT_REPO:-kariztun/rift}
 PROXY=${RIFT_PROXY:-}
 BIN=${RIFT_BIN:-/usr/local/bin/rift}
+case "$BIN" in
+  */*) RPROBE_BIN=${RIFT_RPROBE_BIN:-${BIN%/*}/rprobe} ;;
+  *) RPROBE_BIN=${RIFT_RPROBE_BIN:-rprobe} ;;
+esac
 MGR=${RIFT_MGR:-/usr/local/bin/rift-manager}
 UNIT=${RIFT_UNIT:-/etc/systemd/system/rift@.service}
 DAEMON_UNIT=${RIFT_DAEMON_UNIT:-/etc/systemd/system/riftd.service}
 CONF=${RIFT_CONF:-/etc/rift}
 RUN=${RIFT_RUN:-/run/rift}
+HAS_RPROBE=0
+RPROBE_NAME=''
 VERSION=latest
 FORCE=0
 DAEMON_MODE=0
@@ -377,8 +383,8 @@ uninstall() {
   rm -f "$UNIT" "$DAEMON_UNIT" /etc/systemd/system/rift-heal.service /etc/systemd/system/rift-heal.timer /etc/systemd/system/rift-auto-optimize.service /etc/systemd/system/rift-auto-optimize.timer /etc/systemd/system/rift-panel.service
   systemctl daemon-reload
 
-  ok "Removed $BIN and $MGR"
-  rm -f "$BIN" "$BIN.prev" "$BIN.new" "$MGR" "$MGR.new"
+  ok "Removed $BIN, $RPROBE_BIN and $MGR"
+  rm -f "$BIN" "$BIN.prev" "$BIN.bak" "$BIN.new" "$RPROBE_BIN" "$RPROBE_BIN.prev" "$RPROBE_BIN.bak" "$RPROBE_BIN.new" "$MGR" "$MGR.new"
 
   if [ -d "$CONF" ]; then
     echo
@@ -407,6 +413,7 @@ detect_env() {
     *) die "unsupported CPU architecture $(uname -m) (amd64 and arm64 supported only)" ;;
   esac
   NAME=rift-linux-$ARCH
+  RPROBE_NAME=rift-rprobe-linux-$ARCH
 
   OS_DISTRO="Linux"
   if [ -f /etc/os-release ]; then
@@ -549,38 +556,65 @@ step_stage1_verify_env() {
   DETAIL="linux/$ARCH · $OS_DISTRO · $RAM_TOTAL · $SYSTEMD_VER"
 }
 
-# Stage 2: Binary Retrieval (native Go rift carries engine, daemon, manager, and web panel)
+# Stage 2: Binary Retrieval (native Go rift carries engine, daemon, manager, and web panel; rprobe ships alongside it)
 step_stage2_retrieve_payload() {
   local base ldir=''
+  HAS_RPROBE=0
+  rm -f "$TMP/rprobe" "$TMP/rprobe.sum"
   if [ -f "$HERE/dist/$NAME" ]; then ldir="$HERE/dist"
   elif [ -f "$HERE/$NAME" ]; then ldir="$HERE"; fi
   if [ -n "$ldir" ]; then
     cp "$ldir/$NAME" "$TMP/rift" || { ERRMSG="cannot read $ldir/$NAME"; return 1; }
+    if [ -f "$ldir/$RPROBE_NAME" ]; then
+      cp "$ldir/$RPROBE_NAME" "$TMP/rprobe" || { ERRMSG="cannot read $ldir/$RPROBE_NAME"; return 1; }
+      HAS_RPROBE=1
+    fi
     if [ -f "$ldir/SHA256SUMS" ] && [ -f "$ldir/SHA256SUMS.sig" ]; then
       cp "$ldir/SHA256SUMS" "$TMP/SHA256SUMS" && cp "$ldir/SHA256SUMS.sig" "$TMP/SHA256SUMS.sig"
       LOCAL_SIG=1
-      awk -v n="$NAME" '$2 == n { print $1; exit }' "$ldir/SHA256SUMS" >"$TMP/sum"
+      awk -v n="$NAME" '$2 == n || $2 == "*" n { print $1; exit }' "$ldir/SHA256SUMS" >"$TMP/sum"
       [ -s "$TMP/sum" ] || rm -f "$TMP/sum"
+      if [ "$HAS_RPROBE" = 1 ]; then
+        awk -v n="$RPROBE_NAME" '$2 == n || $2 == "*" n { print $1; exit }' "$ldir/SHA256SUMS" >"$TMP/rprobe.sum"
+        [ -s "$TMP/rprobe.sum" ] || rm -f "$TMP/rprobe.sum"
+      fi
       DETAIL="offline bundle (${ldir##*/}), $(human_size "$(stat -c %s "$TMP/rift")")"
     else
       [ -f "$ldir/$NAME.sha256" ] && cp "$ldir/$NAME.sha256" "$TMP/sum"
+      [ "$HAS_RPROBE" = 1 ] && [ -f "$ldir/$RPROBE_NAME.sha256" ] && cp "$ldir/$RPROBE_NAME.sha256" "$TMP/rprobe.sum"
       FROM_DIST=1
       DETAIL="local build (${ldir##*/})"
     fi
+    [ "$HAS_RPROBE" = 1 ] && DETAIL="$DETAIL + rprobe"
   elif [ -f "$HERE/go.mod" ] && command -v go >/dev/null; then
     (cd "$HERE" && timeout 900 sh build.sh "$ARCH") >"$TMP/build.log" 2>&1 || { ERRMSG="source build failed (see: sh build.sh)"; return 1; }
     cp "$HERE/dist/$NAME" "$TMP/rift"; cp "$HERE/dist/$NAME.sha256" "$TMP/sum"
+    if [ -f "$HERE/dist/$RPROBE_NAME" ]; then
+      cp "$HERE/dist/$RPROBE_NAME" "$TMP/rprobe"
+      [ -f "$HERE/dist/$RPROBE_NAME.sha256" ] && cp "$HERE/dist/$RPROBE_NAME.sha256" "$TMP/rprobe.sum"
+      HAS_RPROBE=1
+    fi
     FROM_DIST=1
     DETAIL="compiled from source"
+    [ "$HAS_RPROBE" = 1 ] && DETAIL="$DETAIL + rprobe"
   else
     resolve_tag || TAG=''
     if [ -n "$TAG" ]; then base="https://github.com/$REPO/releases/download/$TAG"
     else base="https://github.com/$REPO/releases/latest/download"; fi
     DL_BASE=$base
-    rm -f "$TMP/rift" "$TMP/hdr"
+    rm -f "$TMP/rift" "$TMP/hdr" "$TMP/rprobe" "$TMP/rprobe.sum"
     if fetch "$base/$NAME" "$TMP/rift" "$TMP/hdr"; then
       fetch "$base/$NAME.sha256" "$TMP/sum" || { ERRMSG="could not download checksum file"; return 1; }
       DETAIL="release ${TAG:-latest} · $(human_size "$(stat -c %s "$TMP/rift")")"
+      if fetch "$base/$RPROBE_NAME" "$TMP/rprobe"; then
+        fetch "$base/$RPROBE_NAME.sha256" "$TMP/rprobe.sum" || { ERRMSG="could not download rprobe checksum file"; return 1; }
+        HAS_RPROBE=1
+        DETAIL="$DETAIL + rprobe"
+      else
+        rm -f "$TMP/rprobe" "$TMP/rprobe.sum"
+        HAS_RPROBE=0
+        WARNINGS+=("rprobe asset ($RPROBE_NAME) not found in release; continuing without rprobe")
+      fi
     else
       ERRMSG="could not reach github.com (use an offline bundle via 'rift bundle $ARCH' on the exit server, or set RIFT_PROXY / RIFT_CURL_PROXY)"
       return 3
@@ -604,12 +638,12 @@ step_verify_sig() {
   if ! openssl dgst -sha256 -verify "$pub" -signature "$sig" "$sums" >/dev/null 2>&1; then
     ERRMSG="release RSA signature failed verification (download tampered with)"; return 1
   fi
-  grep -qx -- "$got  $NAME" "$sums" || { ERRMSG="binary hash missing from signed SHA256SUMS"; return 1; }
+  grep -Eqx -- "${got} [ *]${NAME}" "$sums" || { ERRMSG="binary hash missing from signed SHA256SUMS"; return 1; }
   DETAIL="RSA-SHA256 verified · $DETAIL"
 }
 
 step_stage3_verify_crypto() {
-  local want got
+  local want got rgot rwant
   got=$(sha256sum "$TMP/rift" | awk '{print $1}')
   if [ -f "$TMP/sum" ]; then
     want=$(awk '{print $1}' "$TMP/sum")
@@ -622,6 +656,19 @@ step_stage3_verify_crypto() {
     DETAIL="checksum skipped (RIFT_SKIP_CHECKSUM=1)"
   fi
   step_verify_sig "$got" || return 1
+  if [ "$HAS_RPROBE" = 1 ]; then
+    rgot=$(sha256sum "$TMP/rprobe" | awk '{print $1}')
+    if [ -f "$TMP/rprobe.sum" ]; then
+      rwant=$(awk '{print $1}' "$TMP/rprobe.sum")
+      [ "$rwant" = "$rgot" ] || { ERRMSG="rprobe checksum mismatch (want $rwant, got $rgot)"; return 1; }
+    elif [ "${RIFT_SKIP_CHECKSUM:-0}" != 1 ]; then
+      ERRMSG="no checksum file found for $RPROBE_NAME (set RIFT_SKIP_CHECKSUM=1 to bypass)"; return 1
+    fi
+    if [ "$FROM_DIST" != 1 ]; then
+      grep -Eqx -- "${rgot} [ *]${RPROBE_NAME}" "$TMP/SHA256SUMS" || { ERRMSG="rprobe hash missing from signed SHA256SUMS"; return 1; }
+    fi
+    chmod 755 "$TMP/rprobe"
+  fi
   chmod 755 "$TMP/rift"
   NEW=$("$TMP/rift" -version 2>&1 | awk '{print $2; exit}')
   [ -n "$NEW" ] || { ERRMSG="retrieved binary failed execution on this host"; return 1; }
@@ -632,7 +679,15 @@ step_stage4_install_binaries() {
   [ -x "$BIN" ] && OLD=$("$BIN" -version 2>/dev/null | awk '{print $2; exit}')
   if [ "$OLD" = "$NEW" ] && [ "$FORCE" = 0 ]; then
     ln -sf "$BIN" "$MGR" 2>/dev/null || true
-    DETAIL="$NEW current"
+    if [ "$HAS_RPROBE" = 1 ] && [ ! -x "$RPROBE_BIN" ]; then
+      install -m 755 "$TMP/rprobe" "$RPROBE_BIN.new" && mv -f "$RPROBE_BIN.new" "$RPROBE_BIN" || { ERRMSG="cannot write $RPROBE_BIN"; return 1; }
+      if command -v setcap >/dev/null 2>&1; then
+        setcap -r "$RPROBE_BIN" 2>/dev/null || true
+      fi
+      DETAIL="$NEW current (+ rprobe installed)"
+    else
+      DETAIL="$NEW current"
+    fi
     return 2
   fi
 
@@ -651,9 +706,24 @@ step_stage4_install_binaries() {
   local now; now=$("$BIN" -version 2>/dev/null | awk '{print $2; exit}')
   [ "$now" = "$NEW" ] || { ERRMSG="$BIN reports ${now:-nothing} after installing $NEW"; return 1; }
 
+  if [ "$HAS_RPROBE" = 1 ]; then
+    if [ -x "$RPROBE_BIN" ]; then
+      if cp -f "$RPROBE_BIN" "$RPROBE_BIN.prev.tmp" && mv -f "$RPROBE_BIN.prev.tmp" "$RPROBE_BIN.prev"; then :
+      else rm -f "$RPROBE_BIN.prev.tmp"; fi
+    fi
+    install -m 755 "$TMP/rprobe" "$RPROBE_BIN.new" && mv -f "$RPROBE_BIN.new" "$RPROBE_BIN" || { ERRMSG="cannot write $RPROBE_BIN"; return 1; }
+    if command -v setcap >/dev/null 2>&1; then
+      setcap -r "$RPROBE_BIN" 2>/dev/null || true
+    fi
+  fi
+
   # Replace legacy bash rift-manager with a symlink to native Go rift so existing muscle memory and cron jobs keep working.
   ln -sf "$BIN" "$MGR" || { ERRMSG="cannot link $MGR -> $BIN"; return 1; }
-  DETAIL="$NEW -> ${BIN%/*}"
+  if [ "$HAS_RPROBE" = 1 ]; then
+    DETAIL="$NEW (rift + rprobe) -> ${BIN%/*}"
+  else
+    DETAIL="$NEW -> ${BIN%/*}"
+  fi
 }
 
 # Stage 5: Systemd Service Unit Generation
@@ -834,8 +904,8 @@ prompt_download_recovery() { # interactive recovery when GitHub is blocked
   else
     apply_proxy_input "$ans"
   fi
-  LOCAL_SIG=0; FROM_DIST=0; MGR_FROM_REL=0; DL_BASE=''; TAG=''
-  rm -f "$TMP/rift" "$TMP/sum" "$TMP/mgr" "$TMP/hdr" "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig"
+  LOCAL_SIG=0; FROM_DIST=0; MGR_FROM_REL=0; HAS_RPROBE=0; DL_BASE=''; TAG=''
+  rm -f "$TMP/rift" "$TMP/sum" "$TMP/rprobe" "$TMP/rprobe.sum" "$TMP/mgr" "$TMP/hdr" "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig"
   return 0
 }
 
@@ -933,11 +1003,29 @@ is_hidden() { # the pairing link, auto helpers and reverse companions: never cou
 if [ -z "${OLD:-}" ] && [ "$(id -u)" -eq 0 ]; then
   kept=0
   if systemctl is-active -q riftd.service 2>/dev/null; then
+    need_start=0
+    pre_active=' '
+    while IFS= read -r _dn; do
+      [ -n "$_dn" ] && pre_active="$pre_active$_dn "
+    done < <("$BIN" daemon status 2>/dev/null | awk '$2 == "active" { print $1 }')
     while IFS= read -r n; do
       [ -n "$n" ] || continue
-      if "$BIN" daemon status 2>/dev/null | awk -v t="$n" '$1 == t && $2 == "active" { f=1 } END { exit !f }'; then continue; fi
-      "$BIN" start "$n" >/dev/null 2>&1 && { is_hidden "$n" || kept=$((kept+1)); }
+      case "$pre_active" in *" $n "*) continue ;; esac
+      need_start=1
+      break
     done < <(tunnel_list)
+    if [ "$need_start" = 1 ]; then
+      "$BIN" start-all >/dev/null 2>&1 || true
+      post_active=' '
+      while IFS= read -r _dn; do
+        [ -n "$_dn" ] && post_active="$post_active$_dn "
+      done < <("$BIN" daemon status 2>/dev/null | awk '$2 == "active" { print $1 }')
+      while IFS= read -r n; do
+        [ -n "$n" ] || continue
+        case "$pre_active" in *" $n "*) continue ;; esac
+        case "$post_active" in *" $n "*) is_hidden "$n" || kept=$((kept+1)) ;; esac
+      done < <(tunnel_list)
+    fi
   else
     while IFS= read -r n; do
       [ -n "$n" ] || continue
@@ -1008,9 +1096,11 @@ fi
 
 mode_label="per-unit"
 [ "$daemon_running" = 1 ] && mode_label="single-daemon (riftd.service)"
+bin_label="$BIN"
+[ -x "$RPROBE_BIN" ] && bin_label="$BIN (+ rprobe)"
 box "$title" \
   "${GRY}command   ${RST} ${CYN}rift${RST}" \
-  "${GRY}binary    ${RST} $BIN" \
+  "${GRY}binary    ${RST} $bin_label" \
   "${GRY}engine    ${RST} $mode_label" \
   "${GRY}config    ${RST} $CONF · $total tunnel$([ "$total" = 1 ] || echo s) ($running running)" \
   "${GRY}rollback  ${RST} ${prev:-none}${prev:+ ${GRY}(rift -> Settings -> v)${RST}}"
