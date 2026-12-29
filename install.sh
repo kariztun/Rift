@@ -1120,40 +1120,6 @@ elif [ -n "$stale_names" ]; then
 fi
 echo
 
-# ---- interactive first-run wizard ----
 if [ "${RIFT_FROM_MANAGER:-0}" = 1 ]; then exit 0; fi
-if [ -t 0 ] && [ -t 1 ]; then
-  has_link=0; for f in "$CONF"/*.link; do [ -e "$f" ] && has_link=1 && break; done
-  if [ "$total" -eq 0 ] && [ "$has_link" = 0 ]; then
-    printf '  %s Exit server (Kharej)  %swhere the service runs; set it up first%s\n' "$(key_label 1)" "$GRY" "$RST"
-    printf '  %s Entry server (Iran)   %swhere users connect; needs the exit server pairing token%s\n' "$(key_label 2)" "$GRY" "$RST"
-    printf '  %s Later                 %srun rift when ready%s\n' "$(key_label 3)" "$GRY" "$RST"
-    echo
-    while :; do
-      printf '  %s?%s This server is %s[1/2/3, Enter = 3]%s ' "$CYN" "$RST" "$GRY" "$RST"
-      IFS= read -rsn1 side || { echo; side=3; }
-      # the Enter typed after the digit would land on the next screen (it picked Rotate on the token screen)
-      while IFS= read -rs -t 0.2 -n 1 _; do :; done
-      echo "$side"
-      case "$side" in
-        1) save_side kharej; echo
-           # 3.6.1: the pairing token right away; the Iran server adds this Kharej with it (rift -> t)
-           "$BIN" pair-token || warn "No pairing token yet. Later: rift, then t"
-           cleanup; exec "$BIN" ;;
-        2) save_side iran
-           RIFT_INSTALL_HANDOFF=1 "$BIN" add-kharej || true
-           cleanup; exec "$BIN" ;;
-        3|''|q|Q) break ;;
-        *) warn "Please press 1, 2 or 3." ;;
-      esac
-    done
-  else
-    printf '  %s?%s Open rift now? %s[Y/n]%s ' "$CYN" "$RST" "$GRY" "$RST"
-    IFS= read -rsn1 a || a=y
-    echo
-    case "$a" in n|N) ;; *) cleanup; exec "$BIN" ;; esac
-  fi
-fi
 
-echo
-ok "Done. Run ${BOLD}rift${RST} to manage tunnels."
+ok "Done. Run ${BOLD}rift${RST} anytime to open the CLI panel."
