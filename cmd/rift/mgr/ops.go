@@ -1046,10 +1046,10 @@ func uninstallAll() bool {
 		Warn("Cancelled.")
 		return false
 	}
-	old := Stdout
-	Stdout = io.Discard
+	oldOut, oldErr := Stdout, Stderr
+	Stdout, Stderr = io.Discard, io.Discard
 	healDisable()
-	Stdout = old
+	Stdout, Stderr = oldOut, oldErr
 	units := map[string]bool{}
 	for _, u := range listUnits(P.Prefix + "@*") {
 		units[u] = true
@@ -1069,17 +1069,18 @@ func uninstallAll() bool {
 		}
 	}
 	kreplyRestore()
-	if fileExists(panelConf()) || fileExists(filepath.Join(unitDir(), panelUnit()+".service")) {
-		old := Stdout
-		Stdout = io.Discard
+	ud := unitDir()
+	if fileExists(panelConf()) || fileExists(filepath.Join(ud, panelUnit()+".service")) {
+		oldOut, oldErr := Stdout, Stderr
+		Stdout, Stderr = io.Discard, io.Discard
 		panelDisable(false) // the unit and its port; panel.conf goes with $CONF below if the owner says so
-		Stdout = old
+		Stdout, Stderr = oldOut, oldErr
 		_ = os.RemoveAll(panelDataDir())
 	}
 	for _, pat := range []string{"-bondretest-*.service", "-bondretest-*.timer"} {
-		fs, _ := filepath.Glob("/etc/systemd/system/" + P.Prefix + pat)
+		fs, _ := filepath.Glob(filepath.Join(ud, P.Prefix+pat))
 		for _, f := range fs {
-			_ = Systemctl("disable", "--now", filepath.Base(f))
+			_ = systemctlOK("disable", "--now", filepath.Base(f))
 			_ = os.Remove(f)
 		}
 	}
@@ -1092,8 +1093,31 @@ func uninstallAll() bool {
 			_ = os.Remove(f)
 		}
 	}
-	_ = Systemctl("disable", "--now", P.DaemonUnit)
-	for _, f := range []string{"/etc/systemd/system/" + P.Prefix + "@.service", "/etc/systemd/system/" + P.DaemonUnit, P.Bin, P.Bin + ".prev", P.EngineBin, P.EngineBin + ".prev"} {
+	autoOptBase := P.Prefix + "-auto-optimize"
+	if fileExists(filepath.Join(ud, autoOptBase+".timer")) {
+		_ = systemctlOK("disable", "--now", autoOptBase+".timer")
+	}
+	if P.DaemonUnit != "" && fileExists(filepath.Join(ud, P.DaemonUnit)) {
+		_ = systemctlOK("disable", "--now", P.DaemonUnit)
+	}
+	rprobeBin := envOr("RIFT_RPROBE_BIN", "")
+	if rprobeBin == "" && P.Bin != "" {
+		rprobeBin = filepath.Join(filepath.Dir(P.Bin), "rprobe")
+	}
+	rmList := []string{
+		filepath.Join(ud, P.Prefix+"@.service"),
+		filepath.Join(ud, autoOptBase+".service"),
+		filepath.Join(ud, autoOptBase+".timer"),
+		P.Bin, P.Bin + ".prev", P.Bin + ".bak", P.Bin + ".new",
+		P.EngineBin, P.EngineBin + ".prev", P.EngineBin + ".bak", P.EngineBin + ".new",
+	}
+	if P.DaemonUnit != "" {
+		rmList = append(rmList, filepath.Join(ud, P.DaemonUnit))
+	}
+	if rprobeBin != "" {
+		rmList = append(rmList, rprobeBin, rprobeBin+".prev", rprobeBin+".bak", rprobeBin+".new")
+	}
+	for _, f := range rmList {
 		if f != "" {
 			_ = os.Remove(f)
 		}

@@ -2435,7 +2435,9 @@ func healEnable() bool {
 
 func healDisable() {
 	ud := unitDir()
-	_ = Systemctl("disable", "--now", P.Heal+".timer")
+	if fileExists(filepath.Join(ud, P.Heal+".timer")) {
+		_ = systemctlOK("disable", "--now", P.Heal+".timer")
+	}
 	_ = os.Remove(filepath.Join(ud, P.Heal+".service"))
 	_ = os.Remove(filepath.Join(ud, P.Heal+".timer"))
 	Ok("Auto-heal disabled.")

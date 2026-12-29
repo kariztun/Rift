@@ -1,6 +1,7 @@
 package mgr
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -172,5 +173,69 @@ func TestLatestVersionViaTunnelFallback(t *testing.T) {
 
 	if got := LatestVersion(); got != "5.9.9" {
 		t.Fatalf("LatestVersion() = %q, want 5.9.9", got)
+	}
+}
+
+func TestUninstallRemovesRprobeAndSilencesMissingHeal(t *testing.T) {
+	base := t.TempDir()
+	confDir := filepath.Join(base, "conf")
+	runDir := filepath.Join(base, "run")
+	binDir := filepath.Join(base, "bin")
+	unitsDir := filepath.Join(base, "units")
+	for _, d := range []string{confDir, runDir, binDir, unitsDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("RIFT_UNIT_DIR", unitsDir)
+	t.Setenv("RIFT_RPROBE_BIN", "")
+	oldP, oldNI, oldOut, oldErr, oldSys := P, NonInteractive, Stdout, Stderr, sysdRun
+	defer func() {
+		P, NonInteractive, Stdout, Stderr, sysdRun = oldP, oldNI, oldOut, oldErr, oldSys
+	}()
+	bin := filepath.Join(binDir, "rift")
+	rprobe := filepath.Join(binDir, "rprobe")
+	rprobePrev := rprobe + ".prev"
+	autoOptTimer := filepath.Join(unitsDir, "rift-auto-optimize.timer")
+	for _, f := range []string{bin, rprobe, rprobePrev, autoOptTimer} {
+		if err := os.WriteFile(f, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	P = Paths{
+		Prefix:     "rift",
+		Conf:       confDir,
+		Run:        runDir,
+		Bin:        bin,
+		EngineBin:  bin,
+		Mgr:        filepath.Join(binDir, "mgr"),
+		Heal:       "rift-heal",
+		DaemonUnit: "riftd.service",
+		Sandbox:    true,
+	}
+	NonInteractive = true
+	var calls []string
+	sysdRun = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+	var outBuf, errBuf bytes.Buffer
+	Stdout, Stderr = &outBuf, &errBuf
+
+	if !uninstallAll() {
+		t.Fatalf("uninstallAll returned false; out=%s err=%s", outBuf.String(), errBuf.String())
+	}
+	if strings.Contains(errBuf.String(), "Failed to disable unit") || strings.Contains(errBuf.String(), "does not exist") {
+		t.Fatalf("unexpected stderr noise: %q", errBuf.String())
+	}
+	for _, f := range []string{bin, rprobe, rprobePrev, autoOptTimer} {
+		if fileExists(f) {
+			t.Errorf("expected %s to be removed", f)
+		}
+	}
+	for _, c := range calls {
+		if strings.Contains(c, "rift-heal.timer") {
+			t.Errorf("should not disable missing rift-heal.timer, got call %q", c)
+		}
 	}
 }
