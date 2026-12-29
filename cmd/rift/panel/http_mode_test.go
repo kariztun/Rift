@@ -85,9 +85,10 @@ func TestLoginCookieSecureMatchesProtocol(t *testing.T) {
 }
 
 func TestDPISafeAliases(t *testing.T) {
-	fakePaired, fakeCalls = true, nil
+	fakePaired = true
+	resetFakeCalls()
 	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
-	defer func() { fakePaired = false; setFakeKharej(nil); fakeCalls = nil }()
+	defer func() { fakePaired = false; setFakeKharej(nil); resetFakeCalls() }()
 
 	s, _ := newTestServer(t, "")
 	s.kh = fakeBE{}.Kharej()
@@ -117,9 +118,9 @@ func TestDPISafeAliases(t *testing.T) {
 		t.Fatalf("POST api/links/t1/delete with password = %d %s, want non-403", w.Code, w.Body)
 	}
 
-	fakeCalls = nil
-	if w := do(s, "POST", api+"kharej/1.2.3.4/unit", `{"name":"k1","action":"restart"}`, xr, ck); w.Code != http.StatusOK || len(fakeCalls) != 1 {
-		t.Fatalf("POST api/kharej/1.2.3.4/unit = %d %s calls=%v", w.Code, w.Body, fakeCalls)
+	resetFakeCalls()
+	if w := do(s, "POST", api+"kharej/1.2.3.4/unit", `{"name":"k1","action":"restart"}`, xr, ck); w.Code != http.StatusOK || len(getFakeCalls()) != 1 {
+		t.Fatalf("POST api/kharej/1.2.3.4/unit = %d %s calls=%v", w.Code, w.Body, getFakeCalls())
 	}
 }
 
@@ -202,8 +203,8 @@ func TestRoleAutoDetectAndSwitch(t *testing.T) {
 
 func TestCheckPortsAndApiNewRejectsBusy(t *testing.T) {
 	prev := fakeCheckPorts
-	fakeCalls = nil
-	defer func() { fakeCheckPorts = prev; fakeCalls = nil }()
+	resetFakeCalls()
+	defer func() { fakeCheckPorts = prev; resetFakeCalls() }()
 	fakeCheckPorts = func(mapSpec string, panelPort int) []PortCheck {
 		if strings.Contains(mapSpec, "52412") {
 			return []PortCheck{{Spec: "52412", Local: 52412, Target: 52412, Proto: "tcp", Free: false, Reason: "used by web panel"}}
@@ -232,8 +233,8 @@ func TestCheckPortsAndApiNewRejectsBusy(t *testing.T) {
 	if w3.Code != http.StatusConflict || !strings.Contains(w3.Body.String(), "used by web panel") {
 		t.Fatalf("POST api/new busy = %d %s, want 409", w3.Code, w3.Body)
 	}
-	if len(fakeCalls) != 0 {
-		t.Fatalf("api/new must reject busy port before calling KharejCreate: calls=%v", fakeCalls)
+	if len(getFakeCalls()) != 0 {
+		t.Fatalf("api/new must reject busy port before calling KharejCreate: calls=%v", getFakeCalls())
 	}
 }
 

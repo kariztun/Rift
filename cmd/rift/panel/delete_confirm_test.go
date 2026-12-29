@@ -49,7 +49,8 @@ func TestNormConfirm(t *testing.T) {
 }
 
 func TestLastLinkRetryWithGraceDoesNotReplayFail(t *testing.T) {
-	fakePaired, fakeCalls = true, nil
+	fakePaired = true
+	resetFakeCalls()
 	setFakeKharej([]Kharej{{Host: "203.0.113.20", Via: []string{"t1"}, Online: true}})
 	defer func() { fakePaired = false; setFakeKharej(nil) }()
 	sec := NewTOTPSecret()

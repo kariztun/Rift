@@ -376,7 +376,7 @@ func TestUsernameChange(t *testing.T) {
 
 // TestApiNewDedupTargetPorts: two entry ports pointing at one exit target must send each target once to KharejCreate.
 func TestApiNewDedupTargetPorts(t *testing.T) {
-	fakeCalls = nil
+	resetFakeCalls()
 	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
 	defer setFakeKharej(nil)
 	s, _ := newTestServer(t, "")
@@ -389,14 +389,15 @@ func TestApiNewDedupTargetPorts(t *testing.T) {
 	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if !slices.Contains(fakeCalls, "create auto 443,53/udp") {
-		t.Fatalf("KharejCreate ports not deduplicated: calls=%v", fakeCalls)
+	calls := getFakeCalls()
+	if !slices.Contains(calls, "create auto 443,53/udp") {
+		t.Fatalf("KharejCreate ports not deduplicated: calls=%v", calls)
 	}
 }
 
 // TestApiNewUDPHop: picking udp-hop creates plain udp on the exit server and passes --udp-hop 12 on this side.
 func TestApiNewUDPHop(t *testing.T) {
-	fakeCalls = nil
+	resetFakeCalls()
 	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
 	defer setFakeKharej(nil)
 	s, _ := newTestServer(t, "")
@@ -409,11 +410,12 @@ func TestApiNewUDPHop(t *testing.T) {
 	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if !slices.Contains(fakeCalls, "create udp 443") {
-		t.Fatalf("udp-hop must create udp on exit server: calls=%v", fakeCalls)
+	calls := getFakeCalls()
+	if !slices.Contains(calls, "create udp 443") {
+		t.Fatalf("udp-hop must create udp on exit server: calls=%v", calls)
 	}
-	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--ipv6 --udp-hop 12") }) {
-		t.Fatalf("udp-hop must pass --udp-hop 12 (and the IPv6 switch) to iran manager: calls=%v", fakeCalls)
+	if !slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "--ipv6 --udp-hop 12") }) {
+		t.Fatalf("udp-hop must pass --udp-hop 12 (and the IPv6 switch) to iran manager: calls=%v", calls)
 	}
 	// "Tested just now" takes another way through the arguments and must keep the switch too
 	if w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"auto","use":["tls/d"],"map":"443","ipv6":true}`, xr, ck); w.Code != 200 {
@@ -422,8 +424,9 @@ func TestApiNewUDPHop(t *testing.T) {
 	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--ipv6 --use tls/d --yes") }) {
-		t.Fatalf("the IPv6 switch got lost with tested carriers: calls=%v", fakeCalls)
+	calls = getFakeCalls()
+	if !slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "--ipv6 --use tls/d --yes") }) {
+		t.Fatalf("the IPv6 switch got lost with tested carriers: calls=%v", calls)
 	}
 	if w := do(s, "POST", api+"tunnels/none/ipv6", `{"on":true}`, xr, ck); w.Code != 400 {
 		t.Fatalf("ipv6 on an unknown tunnel: %d %s", w.Code, w.Body)
@@ -436,9 +439,10 @@ func TestApiNewUDPHop(t *testing.T) {
 	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
+	calls = getFakeCalls()
 	for _, want := range []string{"ipv6 t1 on --yes", "ipv6 t1 off --yes"} {
-		if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, want) }) {
-			t.Fatalf("the IPv6 switch did not run %q: calls=%v", want, fakeCalls)
+		if !slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, want) }) {
+			t.Fatalf("the IPv6 switch did not run %q: calls=%v", want, calls)
 		}
 	}
 }
@@ -446,7 +450,7 @@ func TestApiNewUDPHop(t *testing.T) {
 // TestApiNewDirectCDNDomain: direct CDN carriers (wss/grpc/ws/h2c/h2) accept a Cloudflare domain and forward it
 // to KharejCreate, whereas non-CDN carriers (tcp) reject it (4.6.1).
 func TestApiNewDirectCDNDomain(t *testing.T) {
-	fakeCalls = nil
+	resetFakeCalls()
 	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
 	defer setFakeKharej(nil)
 	s, _ := newTestServer(t, "")
@@ -465,15 +469,16 @@ func TestApiNewDirectCDNDomain(t *testing.T) {
 	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if !slices.Contains(fakeCalls, "create wss 443 cdn.example.com") {
-		t.Fatalf("wss + domain did not pass domain to KharejCreate: calls=%v", fakeCalls)
+	calls := getFakeCalls()
+	if !slices.Contains(calls, "create wss 443 cdn.example.com") {
+		t.Fatalf("wss + domain did not pass domain to KharejCreate: calls=%v", calls)
 	}
 }
 
 // 5.0.2: New tunnel with the name of a tunnel that runs here was refused only at its end, and its cleanup then
 // deleted the running one. With no name given, a failed create left its tunnel on the exit server.
 func TestApiNewCleansUpOnlyItsOwn(t *testing.T) {
-	fakeCalls = nil
+	resetFakeCalls()
 	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
 	defer setFakeKharej(nil)
 	s, _ := newTestServer(t, "")
@@ -481,8 +486,8 @@ func TestApiNewCleansUpOnlyItsOwn(t *testing.T) {
 	ck := signIn(t, s, "")
 	for _, where := range []string{"both", "here"} {
 		w := do(s, "POST", api+"new", `{"where":"`+where+`","token":"rift1:abc","via":"1.2.3.4","carrier":"auto","map":"443","name":"t1"}`, xr, ck)
-		if w.Code != 409 || len(fakeCalls) != 0 {
-			t.Fatalf("%s: a taken name gave %d %s, calls %v", where, w.Code, w.Body, fakeCalls)
+		if w.Code != 409 || len(getFakeCalls()) != 0 {
+			t.Fatalf("%s: a taken name gave %d %s, calls %v", where, w.Code, w.Body, getFakeCalls())
 		}
 	}
 

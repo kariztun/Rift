@@ -80,26 +80,45 @@ func (fakeBE) CheckPorts(mapSpec string, panelPort int) []PortCheck {
 
 // fake action state: what the actions called (the panel must only ever call these)
 var (
-	fakeKharej []Kharej
-	fakeKhMu   sync.Mutex
-	fakePaired bool
-	fakeCalls  []string
+	fakeKharej  []Kharej
+	fakeKhMu    sync.Mutex
+	fakePaired  bool
+	fakeCallsMu sync.Mutex
+	fakeCalls   []string
 
 	fakeCreateName string // the name the exit server picks for a create without one
 	fakeArgvFail   bool   // the manager command fails
 )
 
-func (fakeBE) Unit(n, a string) error { fakeCalls = append(fakeCalls, a+" "+n); return nil }
+func addFakeCall(s string) {
+	fakeCallsMu.Lock()
+	fakeCalls = append(fakeCalls, s)
+	fakeCallsMu.Unlock()
+}
+
+func resetFakeCalls() {
+	fakeCallsMu.Lock()
+	fakeCalls = nil
+	fakeCallsMu.Unlock()
+}
+
+func getFakeCalls() []string {
+	fakeCallsMu.Lock()
+	defer fakeCallsMu.Unlock()
+	return append([]string(nil), fakeCalls...)
+}
+
+func (fakeBE) Unit(n, a string) error { addFakeCall(a + " " + n); return nil }
 func (fakeBE) SetPorts(n string, p []string) error {
-	fakeCalls = append(fakeCalls, "ports "+n)
+	addFakeCall("ports " + n)
 	return nil
 }
 func (fakeBE) AllowPorts(n string) error {
-	fakeCalls = append(fakeCalls, "allow-ports "+n)
+	addFakeCall("allow-ports " + n)
 	return nil
 }
 func (fakeBE) SetLimit(n, p, r, q, pd string) error {
-	fakeCalls = append(fakeCalls, "limit "+n)
+	addFakeCall("limit " + n)
 	return nil
 }
 func (fakeBE) SpeedTest(n, d string, mb int) (Speed, error) {
@@ -107,7 +126,7 @@ func (fakeBE) SpeedTest(n, d string, mb int) (Speed, error) {
 }
 func (fakeBE) Token(string) string { return "rift1:abc" }
 func (fakeBE) ManagerArgv(a ...string) []string {
-	fakeCalls = append(fakeCalls, "mgr "+strings.Join(a, " "))
+	addFakeCall("mgr " + strings.Join(a, " "))
 	if fakeArgvFail {
 		return []string{os.Args[0], "-no-such-flag"}
 	}
@@ -117,7 +136,7 @@ func (fakeBE) ManagerArgv(a ...string) []string {
 var fakeKharejCall func(via, cmd string, args map[string]any) (map[string]any, string, error)
 
 func (fakeBE) KharejCall(via, cmd string, args map[string]any) (map[string]any, string, error) {
-	fakeCalls = append(fakeCalls, "kharej "+cmd)
+	addFakeCall("kharej " + cmd)
 	if fakeKharejCall != nil {
 		return fakeKharejCall(via, cmd, args)
 	}
@@ -125,9 +144,9 @@ func (fakeBE) KharejCall(via, cmd string, args map[string]any) (map[string]any, 
 }
 func (fakeBE) KharejCreate(via, n, c, p, d string) (string, string, error) {
 	if d != "" {
-		fakeCalls = append(fakeCalls, "create "+c+" "+p+" "+d)
+		addFakeCall("create " + c + " " + p + " " + d)
 	} else {
-		fakeCalls = append(fakeCalls, "create "+c+" "+p)
+		addFakeCall("create " + c + " " + p)
 	}
 	if n == "" {
 		n = fakeCreateName
@@ -135,7 +154,7 @@ func (fakeBE) KharejCreate(via, n, c, p, d string) (string, string, error) {
 	return n, "rift1:new", nil
 }
 func (fakeBE) KharejKeyRotate(via, n string) (string, string, error) {
-	fakeCalls = append(fakeCalls, "keyrotate "+n)
+	addFakeCall("keyrotate " + n)
 	return n, "rift1:rot", nil
 }
 func (fakeBE) KharejBackup(map[string]any) ([]byte, error) { return []byte("tar"), nil }
@@ -144,16 +163,16 @@ func (fakeBE) Ports(string) []PortUse {
 	return []PortUse{{Port: "443", Down: 9e9, QuotaLimit: 10e9, QuotaUsed: 9.5e9, Period: "month"}}
 }
 func (fakeBE) QuotaReset(n string, p int) error {
-	fakeCalls = append(fakeCalls, "quotareset "+n)
+	addFakeCall("quotareset " + n)
 	return nil
 }
 func (fakeBE) LatestVersion() string { return "9.9.9" }
 func (fakeBE) PairRotate(v []string) error {
-	fakeCalls = append(fakeCalls, "pairrotate "+strings.Join(v, ","))
+	addFakeCall("pairrotate " + strings.Join(v, ","))
 	return nil
 }
-func (fakeBE) PairForget(n string) error { fakeCalls = append(fakeCalls, "pairforget "+n); return nil }
-func (fakeBE) PanelFirewall(o, c int)    { fakeCalls = append(fakeCalls, fmt.Sprintf("fw %d %d", o, c)) }
+func (fakeBE) PairForget(n string) error { addFakeCall("pairforget " + n); return nil }
+func (fakeBE) PanelFirewall(o, c int)    { addFakeCall(fmt.Sprintf("fw %d %d", o, c)) }
 
 const testPath = "s3cretpathXYZabc"
 

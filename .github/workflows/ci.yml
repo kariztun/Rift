@@ -139,13 +139,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27'
-      - run: go build -o rift ./cmd/rift
+      - run: go build -o "$RUNNER_TEMP/rift-bin" ./cmd/rift
       # The Go manager, like the bash one, refuses non-root; both wizards run as
       # root under a 300 MB cgroup cap (systemd-run; prlimit fallback with
       # headroom for the Go runtime's address-space reservations).
       - name: Kharej auto wizard
         run: |
-          export RIFT_BIN="$PWD/rift" RIFT_CONF="$RUNNER_TEMP/conf" RIFT_RUN="$RUNNER_TEMP/run"
+          export RIFT_BIN="$RUNNER_TEMP/rift-bin" RIFT_CONF="$RUNNER_TEMP/conf" RIFT_RUN="$RUNNER_TEMP/run"
           run_cap() {
             if sudo systemd-run --scope -p MemoryMax=300M true 2>/dev/null; then
               sudo env RIFT_PREFIX="$RIFT_PREFIX" RIFT_CONF="$RIFT_CONF" RIFT_RUN="$RIFT_RUN" RIFT_BIN="$RIFT_BIN" \
@@ -155,14 +155,14 @@ jobs:
                 RIFT_GO_MGR=1 prlimit --as=4000000000 "$@"
             fi
           }
-          run_cap "$PWD/rift" kharej --yes --carrier auto --name ci1 --addr 127.0.0.1 \
+          run_cap "$RIFT_BIN" kharej --yes --carrier auto --name ci1 --addr 127.0.0.1 \
             | tee "$RUNNER_TEMP/kharej.out"
           grep -q 'TUNNEL=ci1' "$RUNNER_TEMP/kharej.out"
           grep -q 'TOKEN=rift1:' "$RUNNER_TEMP/kharej.out"
           for f in ci1.yml ci1.key ci1.token; do sudo test -f "$RIFT_CONF/$f" || { echo "missing $f"; exit 1; }; done
       - name: keep the Kharej engine listening (systemd unit, else bare process)
         run: |
-          export RIFT_BIN="$PWD/rift" RIFT_CONF="$RUNNER_TEMP/conf" RIFT_RUN="$RUNNER_TEMP/run"
+          export RIFT_BIN="$RUNNER_TEMP/rift-bin" RIFT_CONF="$RUNNER_TEMP/conf" RIFT_RUN="$RUNNER_TEMP/run"
           if sudo systemctl is-active --quiet wtci@ci1; then
             echo "kharej engine up via systemd"
           else
@@ -172,7 +172,7 @@ jobs:
           fi
       - name: Iran auto test against the token
         run: |
-          export RIFT_BIN="$PWD/rift" RIFT_CONF="$RUNNER_TEMP/conf" RIFT_RUN="$RUNNER_TEMP/run"
+          export RIFT_BIN="$RUNNER_TEMP/rift-bin" RIFT_CONF="$RUNNER_TEMP/conf" RIFT_RUN="$RUNNER_TEMP/run"
           TOK=$(sed -n 's/^TOKEN=//p' "$RUNNER_TEMP/kharej.out")
           test -n "$TOK"
           run_cap() {
@@ -185,7 +185,7 @@ jobs:
             fi
           }
           set +e
-          run_cap "$PWD/rift" iran --yes --token "$TOK" --map 18999:18999/tcp \
+          run_cap "$RIFT_BIN" iran --yes --token "$TOK" --map 18999:18999/tcp \
             --name ci1-iran --pick best --test normal >"$RUNNER_TEMP/iran.out" 2>&1
           rc=$?
           set -e

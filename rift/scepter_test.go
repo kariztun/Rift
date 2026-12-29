@@ -2154,7 +2154,7 @@ func TestScepterUpdateRPC(t *testing.T) {
 	// rejection shape is visible without waiting out the 5 min refill
 	ops2 := newFakeOps(t)
 	c2, _ := newScepterPair(t, CapFull, "", &fakeSource{}, ops2)
-	for _, bad := range []any{"three.six", "v3.6", "3.6.0.1", Version, "3.4.9", 6} {
+	for _, bad := range []any{"three.six", "v3.6", "3.6.0.1", Version, "0.9.9", 6} {
 		if _, code = c2.Call("update.run", map[string]any{"to": bad}); code != CodeBadRequest {
 			t.Fatalf("to %v accepted (code %d)", bad, code)
 		}

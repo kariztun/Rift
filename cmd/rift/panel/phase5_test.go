@@ -95,7 +95,8 @@ func TestNewerVersion(t *testing.T) {
 }
 
 func TestDeleteAlsoOnKharej(t *testing.T) {
-	fakePaired, fakeCalls = true, nil
+	fakePaired = true
+	resetFakeCalls()
 	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
 	defer func() { fakePaired = false; setFakeKharej(nil) }()
 	sec := NewTOTPSecret()
@@ -106,17 +107,22 @@ func TestDeleteAlsoOnKharej(t *testing.T) {
 	if w := do(s, "POST", api+"tunnels/t1/delete", body, xr, ck); w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	for i := 0; i < 60 && len(fakeCalls) == 0; i++ {
+	var calls []string
+	for i := 0; i < 60; i++ {
+		calls = getFakeCalls()
+		if len(calls) > 0 {
+			break
+		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if len(fakeCalls) == 0 || fakeCalls[0] != "kharej tunnel.delete" {
-		t.Fatalf("The exit server delete must run first: %v", fakeCalls)
+	if len(calls) == 0 || calls[0] != "kharej tunnel.delete" {
+		t.Fatalf("The exit server delete must run first: %v", calls)
 	}
 }
 
 // An unpaired tunnel here (made by the panel on both sides) still deletes its Kharej half: found by name.
 func TestDeleteUnpairedAlsoOnKharej(t *testing.T) {
-	fakeCalls = nil
+	resetFakeCalls()
 	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"lnk"}, Link: "lnk", Online: true, Tunnels: []RemoteTunnel{{Name: "t1"}}}})
 	defer setFakeKharej(nil)
 	sec := NewTOTPSecret()
@@ -127,23 +133,29 @@ func TestDeleteUnpairedAlsoOnKharej(t *testing.T) {
 	if w := do(s, "POST", api+"tunnels/t1/delete", body, xr, ck); w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	for i := 0; i < 60 && len(fakeCalls) == 0; i++ {
+	var calls []string
+	for i := 0; i < 60; i++ {
+		calls = getFakeCalls()
+		if len(calls) > 0 {
+			break
+		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if len(fakeCalls) == 0 || fakeCalls[0] != "kharej tunnel.delete" {
-		t.Fatalf("The exit half must be deleted: %v", fakeCalls)
+	if len(calls) == 0 || calls[0] != "kharej tunnel.delete" {
+		t.Fatalf("The exit half must be deleted: %v", calls)
 	}
 }
 
 func TestKharejTunnelAction(t *testing.T) {
-	fakePaired, fakeCalls = true, nil
+	fakePaired = true
+	resetFakeCalls()
 	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
 	defer func() { fakePaired = false; setFakeKharej(nil) }()
 	s, _ := newTestServer(t, "")
 	s.kh = fakeBE{}.Kharej()
 	ck := signIn(t, s, "")
-	if w := do(s, "POST", api+"kharej/1.2.3.4/tunnel", `{"name":"k1","action":"restart"}`, xr, ck); w.Code != 200 || len(fakeCalls) != 1 {
-		t.Fatalf("%d %s %v", w.Code, w.Body, fakeCalls)
+	if w := do(s, "POST", api+"kharej/1.2.3.4/tunnel", `{"name":"k1","action":"restart"}`, xr, ck); w.Code != 200 || len(getFakeCalls()) != 1 {
+		t.Fatalf("%d %s %v", w.Code, w.Body, getFakeCalls())
 	}
 }
 
@@ -426,14 +438,15 @@ func TestGeoRefreshTracksExitServersAndNotifies(t *testing.T) {
 }
 
 func TestApiAllowPorts(t *testing.T) {
-	fakeCalls = nil
+	resetFakeCalls()
 	s, _ := newTestServer(t, "")
 	ck := signIn(t, s, "")
 	if w := do(s, "POST", api+"tunnels/t1/allow-ports", `{}`, xr, ck); w.Code != 200 {
 		t.Fatalf("allow-ports: %d %s", w.Code, w.Body)
 	}
-	if !slices.Contains(fakeCalls, "allow-ports t1") {
-		t.Fatalf("fakeCalls = %v, want allow-ports t1", fakeCalls)
+	calls := getFakeCalls()
+	if !slices.Contains(calls, "allow-ports t1") {
+		t.Fatalf("fakeCalls = %v, want allow-ports t1", calls)
 	}
 	if w := do(s, "POST", api+"tunnels/missing/allow-ports", `{}`, xr, ck); w.Code != 404 {
 		t.Fatalf("missing tunnel: %d %s", w.Code, w.Body)
