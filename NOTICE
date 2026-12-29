@@ -1,7 +1,7 @@
 Rift — Third-Party Notices and License Summary
 ==============================================
 
-Rift as a whole is licensed under the MIT License (see LICENSE).
+Rift — Copyright (c) 2026 KarizTun — is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0; see LICENSE).
 Rift is based on WatTunnel — Copyright (c) 2026 Amirreza (MIT License).
 
 File-level MPL-2.0 Components
@@ -22,6 +22,4 @@ license text:
     https://github.com/XTLS/REALITY (MPL-2.0; Go stdlib fork portions
     remain under BSD-3-Clause per upstream LICENSE-Go).
 
-MPL-2.0 is a file-level copyleft license. Only files derived from or
-modifying MPL-2.0 works are subject to MPL-2.0; the rest of Rift remains
-licensed under the MIT License.
+MPL-2.0 is a file-level copyleft license; per MPL-2.0 §3.3, the Larger Work (Rift) is distributed under AGPL-3.0 while the derived files remain subject to MPL-2.0.

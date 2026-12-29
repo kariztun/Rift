@@ -13,7 +13,7 @@
   <a href="https://github.com/kariztun/rift/actions/workflows/ci.yml"><img src="https://github.com/kariztun/rift/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/go-1.27-38bdf8" alt="Go 1.27">
   <img src="https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-1e293b" alt="Linux amd64 | arm64">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34d399" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-34d399" alt="License: AGPL-3.0"></a>
 </p>
 
 <p align="center">
@@ -127,11 +127,11 @@ RIFT_SIGN_KEY=/path/to/rift-release-signing.pem sh build.sh
 
 ---
 
-## Credits &amp; License
+## License
 
-Released under the [MIT License](LICENSE). Third-party MPL-2.0 components under `internal/xtls/` and `github.com/xtls/reality` (adapted from Project X `XTLS/REALITY` and `XTLS/Xray-core`) are documented in [NOTICE](NOTICE) and [internal/xtls/UPSTREAM.md](internal/xtls/UPSTREAM.md).
+Copyright © 2026 [KarizTun](https://github.com/kariztun) — [AGPL-3.0 License](LICENSE).
 
-> Based on [WatTunnel](https://github.com/JohnWatsoon/WatTunnel) (MIT License), refactored and extended by [KarizTun](https://github.com/kariztun).
+> Based on [WatTunnel](https://github.com/JohnWatsoon/WatTunnel), refactored and extended by [KarizTun](https://github.com/kariztun).
 
 ---
 

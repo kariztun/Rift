@@ -13,7 +13,7 @@
   <a href="https://github.com/kariztun/rift/actions/workflows/ci.yml"><img src="https://github.com/kariztun/rift/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/go-1.27-38bdf8" alt="Go 1.27">
   <img src="https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-1e293b" alt="Linux amd64 | arm64">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34d399" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-34d399" alt="License: AGPL-3.0"></a>
 </p>
 
 <p align="center">
@@ -127,11 +127,11 @@ RIFT_SIGN_KEY=/path/to/rift-release-signing.pem sh build.sh
 
 ---
 
-## مجوز و قدردانی
+## مجوز
 
-منتشرشده تحت مجوز [MIT](LICENSE). بخش‌های MPL-2.0 برگرفته از Project X (`XTLS/REALITY` و `XTLS/Xray-core`) در مسیر `internal/xtls/` و وابستگی `github.com/xtls/reality` در [NOTICE](NOTICE) و [internal/xtls/UPSTREAM.md](internal/xtls/UPSTREAM.md) مستند شده‌اند.
+© 2026 [KarizTun](https://github.com/kariztun) — منتشرشده تحت مجوز [AGPL-3.0](LICENSE).
 
-> برگرفته از پروژه متن‌باز [WatTunnel](https://github.com/JohnWatsoon/WatTunnel) (مجوز MIT)، بازطراحی و توسعه‌یافته توسط [KarizTun](https://github.com/kariztun).
+> برگرفته از [WatTunnel](https://github.com/JohnWatsoon/WatTunnel)، بازطراحی و توسعه‌یافته توسط [KarizTun](https://github.com/kariztun).
 
 ---
 
