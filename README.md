@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/kariztun/rift/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-8b7cff" alt="Release v1.0.0"></a>
   <a href="https://github.com/kariztun/rift/actions/workflows/ci.yml"><img src="https://github.com/kariztun/rift/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/go-1.26-38bdf8" alt="Go 1.26">
+  <img src="https://img.shields.io/badge/go-1.27-38bdf8" alt="Go 1.27">
   <img src="https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-1e293b" alt="Linux amd64 | arm64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34d399" alt="License: MIT"></a>
 </p>
@@ -25,7 +25,7 @@
 ## Highlights
 
 - **Single-Daemon Go Architecture** — Supervises all tunnels in one lightweight process (`riftd.service` + `/run/rift/daemon.sock`) with optional per-unit mode (`rift@.service`), shipping as `rift` and `rprobe` under `/etc/rift`.
-- **Extended Anti-DPI Transports** — Adds `stealth`, `sudoku`, `xhttp`, `vision` (REALITY TLS 1.3 with cover SNI), and `chameleon` alongside standard TCP/TLS/WS/H2/gRPC/UDP/ICMP, kernel shaped carriers, and multi-leg bonding (`balanced`, `adaptive`, `active-backup`, `replicate`).
+- **Extended Anti-DPI Transports** — Adds `stealth`, `sudoku`, `xhttp` (Xray-core v26.12.22 `packet-up` / `stream-up` / `stream-one` + `xmux` + tokenish `x_padding`), `vision` (authentic XTLS REALITY X25519 + Vision splash padding), and `chameleon` alongside standard TCP/TLS/WS/H2/gRPC/UDP/ICMP, kernel shaped carriers, and multi-leg bonding (`balanced`, `adaptive`, `active-backup`, `replicate`).
 - **Bilingual Obsidian Spatial Web Panel (EN LTR + FA RTL)** — Offline `Natural Earth 110m` 3D vector globe with crisp country borders and animated tunnel conduits, offline `Vazirmatn` Persian font, Dark/Light themes, non-blocking Safe Delete (Persian/Arabic digit normalization + `Enter` submit), and offline-safe TOTP 2FA with `409 lastlink` retry grace.
 - **Bento Split-Pane CLI** — Lightweight architectural `RIFT` wordmark, instant startup (zero splash delay), equal-height `COMMANDS` / `LIVE TUNNELS` split cockpit, Electric Violet → Sky Cyan gradient sparklines, and framed Bento tables.
 - **Auto-Enabled HTTP Web Panel Setup** — Fresh installs automatically launch the web panel over HTTP on your server's IP and a random free port, prompt for username & password (masked with `•`), auto-generate **7-character** credentials when left blank, and display only the generated fields alongside the URL.
@@ -97,7 +97,7 @@ RIFT_SIGN_KEY=/path/to/rift-release-signing.pem sh build.sh
 | Category | Carriers |
 | :--- | :--- |
 | **Standard &amp; CDN** | `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc`, `udp`, `udp-hop`, `icmp`, `gre`, `ipip`, `gre-tcp`, `ipip-tcp` |
-| **Extended Anti-DPI** | `stealth`, `sudoku`, `xhttp`, `vision` (REALITY TLS 1.3 + cover SNI), `chameleon` |
+| **Extended Anti-DPI** | `stealth`, `sudoku`, `xhttp` (Xray `packet-up`/`stream-up`/`stream-one`, `xmux`, `x_padding`), `vision` (authentic XTLS REALITY X25519 + cover SNI), `chameleon` |
 | **Raw Shaped (Linux root)** | `sit`, `6to4`, `xfrm-ipsec`, `etherip`, `l2tpv3` |
 | **UDP Shaped** | `fou-gre`, `gue-ipip`, `vxlan`, `geneve`, `dnscrypt-udp`, `ntp-direct`, `openvpn-dco`, `srtp-direct` |
 | **Bonding Modes** | `balanced`, `adaptive`, `active-backup`, `replicate`, plus split `down`/`up` carrier pairing |
@@ -129,6 +129,6 @@ RIFT_SIGN_KEY=/path/to/rift-release-signing.pem sh build.sh
 
 ## Credits &amp; License
 
-Released under the [MIT License](LICENSE).
+Released under the [MIT License](LICENSE). Third-party MPL-2.0 components under `internal/xtls/` and `github.com/xtls/reality` (adapted from Project X `XTLS/REALITY` and `XTLS/Xray-core`) are documented in [NOTICE](NOTICE) and [internal/xtls/UPSTREAM.md](internal/xtls/UPSTREAM.md).
 
 > Based on [WatTunnel](https://github.com/JohnWatsoon/WatTunnel) (MIT License), refactored and extended by [KarizTun](https://github.com/kariztun).

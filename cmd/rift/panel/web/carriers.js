@@ -4,7 +4,7 @@ import {h,ico,btn,seg,RM} from './ui.js';
 /* key, name, what it is, group, kinds it can run as */
 export const CAR=[
   ['tcp','TCP','fastest if it passes','Everyday','dr'],['tls','TLS','like a secure site','Everyday','dr'],['udp','UDP','quick, no handshake','Everyday','dr'],['icmp','Ping','if only ping passes','Everyday','dr'],
-  ['wss','WebSocket TLS','like a web app','Web','dcr'],['h2','HTTP/2','like a modern site','Web','dr'],['grpc','gRPC','like a mobile app','Web','dcr'],['xhttp','XHTTP Split','split GET+POST H2/TLS','Web','dcr'],['vision','Vision TLS','REALITY TLS 1.3 + cover','Web','dr'],['ws','WebSocket','plain, without TLS','Web','dr'],['h2c','HTTP/2 plain','without TLS','Web','dr'],
+  ['wss','WebSocket TLS','like a web app','Web','dcr'],['h2','HTTP/2','like a modern site','Web','dr'],['grpc','gRPC','like a mobile app','Web','dcr'],['xhttp','XHTTP Split','Xray packet-up + xmux H2/TLS','Web','dcr'],['vision','Vision REALITY','XTLS REALITY X25519 + Vision','Web','dr'],['ws','WebSocket','plain, without TLS','Web','dr'],['h2c','HTTP/2 plain','without TLS','Web','dr'],
   ['stealth','Stealth','ChaCha20 full-stream','Stealth','dr'],['sudoku','Sudoku','key-derived ASCII codec','Stealth','dr'],['chameleon','Chameleon','rotates 3 covers / 1 port','Stealth','dr'],
   ['udp-hop','UDP hop','changes its port','Raw','d'],['ptcp','Raw TCP','TCP, no connection','Raw','d'],['spray','Spray','over many ports','Raw','d'],['gre','GRE','what routers use','Raw','d'],['ipip','IPIP','IP inside IP','Raw','d'],
   ['gre-tcp','GRE + TCP','built by Linux, less CPU','Raw','d'],['ipip-tcp','IPIP + TCP','built by Linux, less CPU','Raw','d']];

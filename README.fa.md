@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/kariztun/rift/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-8b7cff" alt="Release v1.0.0"></a>
   <a href="https://github.com/kariztun/rift/actions/workflows/ci.yml"><img src="https://github.com/kariztun/rift/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/go-1.26-38bdf8" alt="Go 1.26">
+  <img src="https://img.shields.io/badge/go-1.27-38bdf8" alt="Go 1.27">
   <img src="https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-1e293b" alt="Linux amd64 | arm64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34d399" alt="License: MIT"></a>
 </p>
@@ -25,7 +25,7 @@
 ## ویژگی‌های کلیدی
 
 - **معماری تک‌پردازه Go** — اجرای تمام تانل‌ها درون یک سرویس سبک (`riftd.service` و `/run/rift/daemon.sock`) با پشتیبانی از حالت per-unit (`rift@.service`)؛ ارائه با باینری‌های `rift` و `rprobe` در مسیر `/etc/rift`.
-- **ترنسپورت‌های پیشرفته ضد فیلترینگ** — افزوده شدن `stealth`، `sudoku`، `xhttp`، `vision` (REALITY TLS 1.3 با سایت کاور) و `chameleon` کنار ترنسپورت‌های استاندارد TCP/TLS/WS/H2/gRPC/UDP/ICMP، کریرهای shaped و باندینگ چندمسیره (`balanced`، `adaptive`، `active-backup`، `replicate`).
+- **ترنسپورت‌های پیشرفته ضد فیلترینگ** — افزوده شدن `stealth`، `sudoku`، `xhttp` (موتور استخراج‌شده Xray v26.12.22 با `packet-up`/`stream-up`/`stream-one`، `xmux` و `x_padding`)، `vision` (XTLS REALITY واقعی X25519 با سایت کاور) و `chameleon` کنار ترنسپورت‌های استاندارد TCP/TLS/WS/H2/gRPC/UDP/ICMP، کریرهای shaped و باندینگ چندمسیره (`balanced`، `adaptive`، `active-backup`، `replicate`).
 - **پنل وب فضایی دوزبانه (کاملاً آفلاین)** — کره زمین برداری سه‌بعدی (`Natural Earth 110m`) با مرزهای سفید کشورها و خطوط تانل زنده، فونت فارسی تعبیه‌شده `Vazirmatn`، تم تاریک/روشن، مودال «حذف امن» غیرمسدودکننده (با نرمال‌سازی ارقام فارسی/عربی و کلید `Enter`) و تایید دوعاملی TOTP آفلاین‌امن با رفع خطای `409 lastlink`.
 - **CLI جدید Bento Split-Pane** — لوگوی معماری سه‌خطی **RIFT**، اجرای آنی بدون تاخیر، دو پنل هم‌ارتفاع `COMMANDS` و `LIVE TUNNELS`، اسپارک‌لاین‌های Electric Violet → Sky Cyan و جداول داخل کادر Bento.
 - **راه‌اندازی خودکار پنل وب HTTP** — پس از نصب تازه، پنل وب روی IP سرور و یک پورت رندوم آزاد بالا می‌آید؛ یوزرنیم و پسورد (مخفی با `•`) را می‌پرسد و اگر خالی بگذاری مقدار **۷ کاراکتری** تولید می‌کند و فقط مقادیر تولیدشده را کنار آدرس نشان می‌دهد.
@@ -97,7 +97,7 @@ RIFT_SIGN_KEY=/path/to/rift-release-signing.pem sh build.sh
 | دسته | پروتکل‌ها / کریرها |
 | :--- | :--- |
 | **استاندارد و CDN** | `tcp`، `tls`، `ws`، `wss`، `h2`، `h2c`، `grpc`، `udp`، `udp-hop`، `icmp`، `gre`، `ipip`، `gre-tcp`، `ipip-tcp` |
-| **ضد فیلترینگ پیشرفته** | `stealth`، `sudoku`، `xhttp`، `vision` (REALITY TLS 1.3 با سایت کاور)، `chameleon` |
+| **ضد فیلترینگ پیشرفته** | `stealth`، `sudoku`، `xhttp` (`packet-up`/`stream-up`/`stream-one`، `xmux`، `x_padding`)، `vision` (XTLS REALITY واقعی X25519 + سایت کاور)، `chameleon` |
 | **Shaped خام (روت لینوکس)** | `sit`، `6to4`، `xfrm-ipsec`، `etherip`، `l2tpv3` |
 | **Shaped روی UDP** | `fou-gre`، `gue-ipip`، `vxlan`، `geneve`، `dnscrypt-udp`، `ntp-direct`، `openvpn-dco`، `srtp-direct` |
 | **حالت‌های باندینگ** | `balanced`، `adaptive`، `active-backup`، `replicate` و جفت‌سازی جداگانه دانلود/آپلود |
@@ -129,6 +129,6 @@ RIFT_SIGN_KEY=/path/to/rift-release-signing.pem sh build.sh
 
 ## مجوز و قدردانی
 
-منتشرشده تحت مجوز [MIT](LICENSE).
+منتشرشده تحت مجوز [MIT](LICENSE). بخش‌های MPL-2.0 برگرفته از Project X (`XTLS/REALITY` و `XTLS/Xray-core`) در مسیر `internal/xtls/` و وابستگی `github.com/xtls/reality` در [NOTICE](NOTICE) و [internal/xtls/UPSTREAM.md](internal/xtls/UPSTREAM.md) مستند شده‌اند.
 
 > برگرفته از پروژه متن‌باز [WatTunnel](https://github.com/JohnWatsoon/WatTunnel) (مجوز MIT)، بازطراحی و توسعه‌یافته توسط [KarizTun](https://github.com/kariztun).

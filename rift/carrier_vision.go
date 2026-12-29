@@ -2,6 +2,7 @@ package rift
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/hmac"
 	crand "crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -18,32 +20,38 @@ import (
 	"sync"
 	"time"
 
-	utls "github.com/refraction-networking/utls"
+	xtlsreality "github.com/kariztun/rift/internal/xtls/reality"
+	goreality "github.com/xtls/reality"
 )
 
-// The vision carrier implements a pure-Go REALITY-style TLS 1.3 pool (no external xray binary):
-//  1. ClientHello authentication: the client embeds an HMAC-authenticated, timestamped,
-//     random-looking 32-byte REALITY SessionID (bound to ClientRandom + PSK) inside a uTLS
-//     browser ClientHello (Chrome by default) targeting a real TLS 1.3 cover site (SNI).
-//  2. Raw-TCP cover passthrough: the server sniffs the raw ClientHello before terminating TLS.
-//     Any unauthenticated, malformed, non-TLS, or replayed connection is spliced raw over TCP
-//     to the configured CoverAddr (default www.microsoft.com:443) so active probes receive the
-//     real website's genuine CA certificate and HTTP response.
-//  3. Inner mutual PSK auth + Vision-style splash padding on the first 8 records each way
-//     (short records padded to 900..1400 B, long records +0..255 B), transitioning immediately
-//     to zero-overhead direct passthrough.
+// The vision carrier wraps Rift's pool over authentic XTLS REALITY TLS 1.3
+// (github.com/xtls/reality + internal/xtls/reality, MPL-2.0):
+//  1. ClientHello authentication: the client derives an X25519 shared secret with
+//     the server's REALITY public key (HKDF-derived from the Rift PSK by default)
+//     and AES-GCM seals timestamp + version + ShortID into the 32-byte TLS 1.3
+//     SessionID inside a uTLS Chrome ClientHello carrying X25519MLKEM768.
+//  2. Transparent cover passthrough: unauthenticated, non-TLS, wrong-SNI,
+//     expired, or replayed probes are forwarded raw over TCP to CoverAddr
+//     (default www.microsoft.com:443), returning the real website's genuine CA
+//     certificate and response. Authenticated clients receive a REALITY
+//     Ed25519 certificate signed via HMAC-SHA512(AuthKey, pub).
+//  3. Inner mutual PSK auth + Vision-style splash padding on the first 8 records
+//     each way (short records padded to 900..1400 B, long records +0..255 B),
+//     transitioning immediately to zero-overhead direct passthrough.
 
 // DefaultVisionSNI is the default real TLS 1.3 cover site used when no SNI or decoy is set.
 const DefaultVisionSNI = "www.microsoft.com"
 
-// VisionServerOptions configures a REALITY-style Vision pool server.
+// VisionServerOptions configures an XTLS REALITY Vision pool server.
 type VisionServerOptions struct {
-	CertFile  string // optional; self-signed if empty (never shown to probes when CoverAddr != "")
-	KeyFile   string
-	CoverAddr string // host:port for raw-TCP REALITY passthrough (e.g. "www.microsoft.com:443")
-	DecoyURL  string // optional HTTP decoy URL used only when CoverAddr == ""
-	SNI       string // optional domain for internal self-signed cert CN
-	CC        *TCPCC
+	CertFile   string // optional; used only in legacy decoy mode (CoverAddr == "")
+	KeyFile    string
+	CoverAddr  string // host:port for authentic REALITY passthrough (e.g. "www.microsoft.com:443")
+	DecoyURL   string // optional HTTP decoy URL used only when CoverAddr == ""
+	SNI        string // optional domain for REALITY ServerNames / legacy self-signed cert CN
+	PrivateKey []byte // optional 32-byte raw X25519 private key (derived from PSK if empty)
+	ShortID    []byte // optional 8-byte REALITY ShortID (derived from PSK if empty)
+	CC         *TCPCC
 }
 
 const (
@@ -65,8 +73,7 @@ const (
 	visionAcceptQueue  = 64
 	visionHSTimeout    = 5 * time.Second
 
-	visionRealityVer   = byte(1)
-	visionRealitySkew  = int64(300) // ±5 min clock skew window
+	visionRealitySkew  = 5 * time.Minute
 	visionReplayTTL    = 360 * time.Second
 	visionReplayMax    = 8192
 	visionMaxFallback  = 128
@@ -113,68 +120,16 @@ func VisionCoverAddr(decoy, sni string) string {
 	return net.JoinHostPort(DefaultVisionSNI, "443")
 }
 
-func visionRealityEncMask(psk, clientRandom []byte) [16]byte {
-	mac := hmac.New(sha256.New, psk)
-	mac.Write([]byte("vision-reality-enc-v1"))
-	mac.Write(clientRandom)
+func visionReplayTag(clientRandom, sessionID []byte) [16]byte {
+	h := sha256.New()
+	h.Write([]byte("vision-replay-v2"))
+	h.Write(clientRandom)
+	h.Write(sessionID)
 	var sum [sha256.Size]byte
-	mac.Sum(sum[:0])
+	h.Sum(sum[:0])
 	var out [16]byte
 	copy(out[:], sum[:16])
 	return out
-}
-
-func visionRealityMAC(psk, clientRandom, ct []byte) [16]byte {
-	mac := hmac.New(sha256.New, psk)
-	mac.Write([]byte("vision-reality-mac-v1"))
-	mac.Write(clientRandom)
-	mac.Write(ct)
-	var sum [sha256.Size]byte
-	mac.Sum(sum[:0])
-	var out [16]byte
-	copy(out[:], sum[:16])
-	return out
-}
-
-func visionBuildRealitySessionID(psk, clientRandom []byte, nowUnix int64) [32]byte {
-	var pt [16]byte
-	pt[0] = visionRealityVer
-	binary.BigEndian.PutUint32(pt[1:5], uint32(nowUnix))
-	_, _ = crand.Read(pt[5:16])
-
-	mask := visionRealityEncMask(psk, clientRandom)
-	var out [32]byte
-	for i := 0; i < 16; i++ {
-		out[i] = pt[i] ^ mask[i]
-	}
-	tag := visionRealityMAC(psk, clientRandom, out[:16])
-	copy(out[16:32], tag[:])
-	return out
-}
-
-func visionVerifyRealitySessionID(psk, clientRandom, sessionID []byte, nowUnix int64) ([16]byte, bool) {
-	var zero [16]byte
-	if len(clientRandom) != 32 || len(sessionID) != 32 {
-		return zero, false
-	}
-	want := visionRealityMAC(psk, clientRandom, sessionID[:16])
-	if subtle.ConstantTimeCompare(sessionID[16:32], want[:]) != 1 {
-		return zero, false
-	}
-	mask := visionRealityEncMask(psk, clientRandom)
-	var pt [16]byte
-	for i := 0; i < 16; i++ {
-		pt[i] = sessionID[i] ^ mask[i]
-	}
-	if pt[0] != visionRealityVer {
-		return zero, false
-	}
-	ts := int64(binary.BigEndian.Uint32(pt[1:5]))
-	diff := nowUnix - ts
-	if diff < -visionRealitySkew || diff > visionRealitySkew {
-		return zero, false
-	}
-	return want, true
 }
 
 type visionReplayCache struct {
@@ -350,7 +305,7 @@ func newVisionPadConn(c net.Conn) *visionPadConn {
 	return &visionPadConn{conn: c}
 }
 
-// NetConn lets rawTCP() unwrap visionPadConn -> *tls.Conn / *utls.UConn -> *net.TCPConn.
+// NetConn lets rawTCP() unwrap visionPadConn -> *reality.Conn / *tls.Conn / *utls.UConn -> *net.TCPConn.
 func (c *visionPadConn) NetConn() net.Conn { return c.conn }
 
 func (c *visionPadConn) calcPad(dataLen int) int {
@@ -631,34 +586,72 @@ func proxyVisionCover(client net.Conn, prefix []byte, coverAddr string, fbSem ch
 }
 
 type visionListener struct {
-	ln        net.Listener
-	psk       []byte
-	tlsCfg    *tls.Config
-	coverAddr string
-	decoy     http.Handler
-	replay    *visionReplayCache
-	fbSem     chan struct{}
-	sem       chan struct{}
-	accepted  chan net.Conn
-	done      chan struct{}
-	once      sync.Once
+	ln         net.Listener
+	psk        []byte
+	tlsCfg     *tls.Config
+	realityCfg *goreality.Config
+	coverAddr  string
+	decoy      http.Handler
+	replay     *visionReplayCache
+	fbSem      chan struct{}
+	sem        chan struct{}
+	accepted   chan net.Conn
+	done       chan struct{}
+	once       sync.Once
 }
 
-func newVisionListener(ln net.Listener, psk []byte, tlsCfg *tls.Config, coverAddr string, decoy http.Handler) *visionListener {
+func newVisionListener(ln net.Listener, psk []byte, tlsCfg *tls.Config, realityCfg *goreality.Config, coverAddr string, decoy http.Handler) *visionListener {
 	vl := &visionListener{
-		ln:        ln,
-		psk:       append([]byte(nil), psk...),
-		tlsCfg:    tlsCfg,
-		coverAddr: coverAddr,
-		decoy:     decoy,
-		replay:    newVisionReplayCache(),
-		fbSem:     make(chan struct{}, visionMaxFallback),
-		sem:       make(chan struct{}, visionMaxPending),
-		accepted:  make(chan net.Conn, visionAcceptQueue),
-		done:      make(chan struct{}),
+		ln:         ln,
+		psk:        append([]byte(nil), psk...),
+		tlsCfg:     tlsCfg,
+		realityCfg: realityCfg,
+		coverAddr:  coverAddr,
+		decoy:      decoy,
+		replay:     newVisionReplayCache(),
+		fbSem:      make(chan struct{}, visionMaxFallback),
+		sem:        make(chan struct{}, visionMaxPending),
+		accepted:   make(chan net.Conn, visionAcceptQueue),
+		done:       make(chan struct{}),
 	}
 	go vl.acceptLoop()
 	return vl
+}
+
+func (l *visionListener) acceptInner(tc net.Conn) {
+	_ = tc.SetDeadline(time.Now().Add(visionHSTimeout))
+	var head [visionNonceLen + visionMACLen + 2]byte
+	if _, err := io.ReadFull(tc, head[:]); err != nil {
+		_ = tc.Close()
+		return
+	}
+	want := visionMAC(l.psk, "vision-c2s-v1", head[:visionNonceLen])
+	if subtle.ConstantTimeCompare(head[visionNonceLen:visionNonceLen+visionMACLen], want[:]) != 1 {
+		_ = tc.Close()
+		return
+	}
+	padLen := int(binary.BigEndian.Uint16(head[visionNonceLen+visionMACLen:]))
+	if padLen > visionMaxPadAccept {
+		_ = tc.Close()
+		return
+	}
+	if padLen > 0 {
+		if _, err := io.CopyN(io.Discard, tc, int64(padLen)); err != nil {
+			_ = tc.Close()
+			return
+		}
+	}
+	if _, err := writeVisionHello(tc, l.psk, "vision-s2c-v1", head[:visionNonceLen]); err != nil {
+		_ = tc.Close()
+		return
+	}
+	_ = tc.SetDeadline(time.Time{})
+	vc := newVisionPadConn(tc)
+	select {
+	case l.accepted <- vc:
+	case <-l.done:
+		_ = vc.Close()
+	}
 }
 
 func (l *visionListener) acceptLoop() {
@@ -691,61 +684,38 @@ func (l *visionListener) acceptLoop() {
 				_ = c.Close()
 				return
 			}
-			now := time.Now()
-			tag, authOK := visionVerifyRealitySessionID(l.psk, cRand, sid, now.Unix())
-			if !authOK || !l.replay.checkAndAdd(tag, now) {
-				if l.coverAddr != "" {
+			if l.realityCfg != nil {
+				if cRand == nil {
 					proxyVisionCover(c, rawRec, l.coverAddr, l.fbSem)
 					return
 				}
-				tc := tls.Server(&prefixConn{Conn: c, prefix: rawRec}, l.tlsCfg)
-				_ = tc.SetDeadline(time.Now().Add(visionHSTimeout))
-				if err := tc.Handshake(); err != nil {
-					_ = tc.Close()
+				if len(sid) == 32 {
+					tag := visionReplayTag(cRand, sid)
+					if !l.replay.checkAndAdd(tag, time.Now()) {
+						proxyVisionCover(c, rawRec, l.coverAddr, l.fbSem)
+						return
+					}
+				}
+				_ = c.SetDeadline(time.Time{})
+				wrapped := &xtlsreality.CloseWritePrefixConn{Conn: c, Prefix: rawRec}
+				hsCtx, cancel := context.WithTimeout(context.Background(), visionHSTimeout)
+				rc, err := xtlsreality.ServerHandshake(hsCtx, wrapped, l.realityCfg)
+				cancel()
+				if err != nil {
 					return
 				}
-				serveVisionFallback(tc, l.decoy)
+				l.acceptInner(rc)
 				return
 			}
 
+			// Legacy decoy mode (CoverAddr == ""): self-signed TLS 1.3 + nginx/decoy HTTP fallback.
 			tc := tls.Server(&prefixConn{Conn: c, prefix: rawRec}, l.tlsCfg)
 			_ = tc.SetDeadline(time.Now().Add(visionHSTimeout))
 			if err := tc.Handshake(); err != nil {
 				_ = tc.Close()
 				return
 			}
-			var head [visionNonceLen + visionMACLen + 2]byte
-			if _, err := io.ReadFull(tc, head[:]); err != nil {
-				_ = tc.Close()
-				return
-			}
-			want := visionMAC(l.psk, "vision-c2s-v1", head[:visionNonceLen])
-			if subtle.ConstantTimeCompare(head[visionNonceLen:visionNonceLen+visionMACLen], want[:]) != 1 {
-				_ = tc.Close()
-				return
-			}
-			padLen := int(binary.BigEndian.Uint16(head[visionNonceLen+visionMACLen:]))
-			if padLen > visionMaxPadAccept {
-				_ = tc.Close()
-				return
-			}
-			if padLen > 0 {
-				if _, err := io.CopyN(io.Discard, tc, int64(padLen)); err != nil {
-					_ = tc.Close()
-					return
-				}
-			}
-			if _, err := writeVisionHello(tc, l.psk, "vision-s2c-v1", head[:visionNonceLen]); err != nil {
-				_ = tc.Close()
-				return
-			}
-			_ = tc.SetDeadline(time.Time{})
-			vc := newVisionPadConn(tc)
-			select {
-			case l.accepted <- vc:
-			case <-l.done:
-				_ = vc.Close()
-			}
+			serveVisionFallback(tc, l.decoy)
 		}(raw)
 	}
 }
@@ -778,93 +748,56 @@ func (l *visionListener) Close() error {
 
 func (l *visionListener) Addr() net.Addr { return l.ln.Addr() }
 
-func visionDialUTLS(ctx context.Context, eng *tlsEngine, psk []byte, addr string) (net.Conn, error) {
+func visionDialREALITY(ctx context.Context, eng *tlsEngine, pub []byte, shortID [8]byte, addr string) (net.Conn, error) {
 	d := net.Dialer{Timeout: 5 * time.Second, LocalAddr: eng.o.LocalAddr}
 	sni := eng.sniFor(addr)
-	for attempt := 0; ; attempt++ {
-		list := eng.ech.get(ctx, sni, eng)
-		var raw net.Conn
-		var err error
-		if eng.dialF != nil {
-			raw, err = eng.dialF(ctx, addr)
-		} else {
-			raw, err = d.DialContext(ctx, "tcp", addr)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if eng.o.DialHook != nil {
-			raw, err = eng.o.DialHook(raw)
-			if err != nil {
-				_ = raw.Close()
-				return nil, err
-			}
-		}
-		fconn := newFragConn(raw, eng.o.Frag)
-		cfg := &utls.Config{ServerName: sni, InsecureSkipVerify: !eng.o.Verify}
-		if len(eng.o.PinSHA256) > 0 {
-			cfg.VerifyPeerCertificate = pinVerifier(eng.o.PinSHA256)
-		}
-		if len(list) > 0 {
-			cfg.EncryptedClientHelloConfigList = list
-			if !eng.o.Verify {
-				cfg.EncryptedClientHelloRejectionVerify = func(utls.ConnectionState) error { return nil }
-			}
-		}
-		spec, err := utls.UTLSIdToSpec(eng.uid)
-		if err != nil {
-			_ = raw.Close()
-			return nil, err
-		}
-		if eng.o.NoPQ {
-			stripPQ(&spec)
-		}
-		uc := utls.UClient(fconn, cfg, utls.HelloCustom)
-		if err := uc.ApplyPreset(&spec); err != nil {
-			_ = raw.Close()
-			return nil, err
-		}
-		if len(uc.HandshakeState.Hello.Random) != 32 {
-			_ = raw.Close()
-			return nil, errors.New("vision: invalid uTLS ClientRandom length")
-		}
-		sid := visionBuildRealitySessionID(psk, uc.HandshakeState.Hello.Random, time.Now().Unix())
-		uc.HandshakeState.Hello.SessionId = sid[:]
-		if err := uc.BuildHandshakeState(); err != nil {
-			_ = raw.Close()
-			return nil, err
-		}
-		if err := uc.HandshakeContext(ctx); err != nil {
-			_ = raw.Close()
-			if attempt == 0 && len(list) > 0 {
-				var ue *utls.ECHRejectionError
-				if errors.As(err, &ue) && eng.ech.rejected(sni, ue.RetryConfigList, eng) {
-					continue
-				}
-			}
-			return nil, err
-		}
-		accepted := uc.ConnectionState().ECHAccepted
-		eng.echOn.Store(accepted)
-		mode := eng.fp + "+reality"
-		if accepted {
-			mode += "+ech"
-		}
-		if eng.o.Frag != 0 {
-			mode += "+frag"
-		}
-		eng.mode.Store(mode)
-		return uc, nil
+	var raw net.Conn
+	var err error
+	if eng.dialF != nil {
+		raw, err = eng.dialF(ctx, addr)
+	} else {
+		raw, err = d.DialContext(ctx, "tcp", addr)
 	}
+	if err != nil {
+		return nil, err
+	}
+	if eng.o.DialHook != nil {
+		raw, err = eng.o.DialHook(raw)
+		if err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+	}
+	fconn := newFragConn(raw, eng.o.Frag)
+	rc, err := xtlsreality.UClient(ctx, fconn, xtlsreality.ClientConfig{
+		ServerName:  sni,
+		PublicKey:   pub,
+		ShortID:     shortID,
+		Fingerprint: eng.fp,
+	})
+	if err != nil {
+		return nil, err
+	}
+	eng.echOn.Store(false)
+	mode := rc.Fingerprint() + "+xtls-reality"
+	if eng.o.Frag != 0 {
+		mode += "+frag"
+	}
+	eng.mode.Store(mode)
+	return rc, nil
 }
 
-// NewVisionPoolClient dials a REALITY-style TLS 1.3 pool with uTLS ClientHello authentication
-// and Vision-style initial record padding.
+// NewVisionPoolClient dials an authentic XTLS REALITY TLS 1.3 pool with uTLS
+// ClientHello authentication (X25519MLKEM768) and Vision-style initial record padding.
 func NewVisionPoolClient(peer string, conns int, psk []byte, o TLSClientOptions) (*TCPPoolClient, error) {
 	if len(psk) == 0 {
 		return nil, errStealthEmptyPSK
 	}
 	addrs, err := SplitPeers(peer)
+	if err != nil {
+		return nil, err
+	}
+	_, pub, shortID, err := xtlsreality.DeriveKeysFromPSK(psk)
 	if err != nil {
 		return nil, err
 	}
@@ -882,7 +815,7 @@ func NewVisionPoolClient(peer string, conns int, psk []byte, o TLSClientOptions)
 	c, err := newSlotClient(o.CC, addrs, conns, func(ctx context.Context, addr string) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		tc, err := visionDialUTLS(ctx, eng, pskCopy, addr)
+		tc, err := visionDialREALITY(ctx, eng, pub, shortID, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -899,48 +832,81 @@ func NewVisionPoolClient(peer string, conns int, psk []byte, o TLSClientOptions)
 	return c, err
 }
 
-// NewVisionPoolServerOptions listens on addr for REALITY-style Vision connections, forwarding
-// unauthenticated, non-TLS, or replayed probes raw over TCP to o.CoverAddr (or falling back to
-// o.DecoyURL / nginx pages only when o.CoverAddr is empty).
+// NewVisionPoolServerOptions listens on addr for authentic XTLS REALITY Vision
+// connections, forwarding unauthenticated, non-TLS, wrong-SNI, or replayed
+// probes transparently over TCP to o.CoverAddr (or falling back to o.DecoyURL /
+// nginx pages only when o.CoverAddr is empty).
 func NewVisionPoolServerOptions(addr string, psk []byte, o VisionServerOptions) (*TCPPoolServer, error) {
 	if len(psk) == 0 {
 		return nil, errStealthEmptyPSK
 	}
-	var decoy http.Handler
-	var err error
-	if o.CoverAddr == "" && o.DecoyURL != "" {
-		if decoy, err = decoyProxy(o.DecoyURL); err != nil {
+	var (
+		decoy      http.Handler
+		cert       tls.Certificate
+		realityCfg *goreality.Config
+		err        error
+	)
+	if o.CoverAddr != "" {
+		var (
+			priv    *ecdh.PrivateKey
+			shortID [8]byte
+		)
+		priv, _, shortID, err = xtlsreality.DeriveKeysFromPSK(psk)
+		if err != nil {
 			return nil, err
 		}
-	}
-	var cert tls.Certificate
-	if o.CertFile != "" || o.KeyFile != "" {
-		cert, err = tls.LoadX509KeyPair(o.CertFile, o.KeyFile)
-	} else {
-		domain := strings.TrimSpace(o.SNI)
-		if domain == "" && o.CoverAddr != "" {
-			if h, _, serr := net.SplitHostPort(o.CoverAddr); serr == nil {
-				domain = strings.Trim(h, "[]")
+		if len(o.PrivateKey) > 0 {
+			priv, err = ecdh.X25519().NewPrivateKey(o.PrivateKey)
+			if err != nil {
+				return nil, fmt.Errorf("vision: invalid X25519 private key: %w", err)
 			}
 		}
-		cert, err = SelfSignedCertDomain(domain)
-	}
-	if err != nil {
-		return nil, err
+		if len(o.ShortID) > 0 {
+			if len(o.ShortID) > 8 {
+				return nil, fmt.Errorf("vision: short ID must be <= 8 bytes, got %d", len(o.ShortID))
+			}
+			clear(shortID[:])
+			copy(shortID[:], o.ShortID)
+		}
+		realityCfg = xtlsreality.BuildRealityConfig(xtlsreality.ServerConfig{
+			CoverAddr:   o.CoverAddr,
+			ServerNames: xtlsreality.ServerNamesFor(o.CoverAddr, o.SNI, DefaultVisionSNI),
+			PrivateKey:  priv,
+			ShortIDs:    map[[8]byte]bool{shortID: true},
+			MaxTimeDiff: visionRealitySkew,
+		})
+		xtlsreality.EnsurePostHandshakeDetected(realityCfg)
+	} else {
+		if o.DecoyURL != "" {
+			if decoy, err = decoyProxy(o.DecoyURL); err != nil {
+				return nil, err
+			}
+		}
+		if o.CertFile != "" || o.KeyFile != "" {
+			cert, err = tls.LoadX509KeyPair(o.CertFile, o.KeyFile)
+		} else {
+			cert, err = SelfSignedCertDomain(strings.TrimSpace(o.SNI))
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		NextProtos:   []string{"h2", "http/1.1"},
-		Certificates: []tls.Certificate{cert},
+	var tlsCfg *tls.Config
+	if realityCfg == nil {
+		tlsCfg = &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			NextProtos:   []string{"h2", "http/1.1"},
+			Certificates: []tls.Certificate{cert},
+		}
 	}
-	return newPoolServer(newVisionListener(tunedListener{ln, o.CC}, psk, tlsCfg, o.CoverAddr, decoy), o.CC), nil
+	return newPoolServer(newVisionListener(tunedListener{ln, o.CC}, psk, tlsCfg, realityCfg, o.CoverAddr, decoy), o.CC), nil
 }
 
-// NewVisionPoolServer listens on addr with TLS 1.3, decoy fallback on invalid probes, and Vision padding.
+// NewVisionPoolServer listens on addr with TLS 1.3 decoy fallback (legacy mode when CoverAddr is unset).
 func NewVisionPoolServer(addr string, psk []byte, certFile, keyFile, decoyURL string, cc *TCPCC) (*TCPPoolServer, error) {
 	return NewVisionPoolServerOptions(addr, psk, VisionServerOptions{
 		CertFile: certFile,

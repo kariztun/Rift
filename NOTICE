@@ -1,0 +1,27 @@
+Rift — Third-Party Notices and License Summary
+==============================================
+
+Rift as a whole is licensed under the MIT License (see LICENSE).
+Rift is based on WatTunnel — Copyright (c) 2026 Amirreza (MIT License).
+
+File-level MPL-2.0 Components
+-----------------------------
+The following components are derived from Project X (XTLS/REALITY and
+XTLS/Xray-core) and remain licensed under the Mozilla Public License,
+Version 2.0 (MPL-2.0). See THIRD_PARTY_LICENSES/MPL-2.0.txt for the full
+license text:
+
+- internal/xtls/reality/
+    Adapted from github.com/xtls/xray-core (v26.12.22),
+    transport/internet/reality/reality.go, and interfaces directly with
+    github.com/xtls/reality (commit 4bb46b2afd8b).
+- internal/xtls/xhttp/
+    Adapted from github.com/xtls/xray-core (v26.12.22),
+    transport/internet/splithttp/ (xpadding.go, upload_queue.go, mux.go).
+- Direct Go module dependency: github.com/xtls/reality
+    https://github.com/XTLS/REALITY (MPL-2.0; Go stdlib fork portions
+    remain under BSD-3-Clause per upstream LICENSE-Go).
+
+MPL-2.0 is a file-level copyleft license. Only files derived from or
+modifying MPL-2.0 works are subject to MPL-2.0; the rest of Rift remains
+licensed under the MIT License.

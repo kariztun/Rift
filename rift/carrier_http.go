@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kariztun/rift/internal/xtls/xhttp"
 	"golang.org/x/net/http2"
 )
 
@@ -29,26 +30,31 @@ import (
 // redial and pool grouping are the tcp pool's. HTTP/2 uses the standard library's built-in implementation (no new
 // module dependency).
 
-// HTTPClientOptions configures the ws/h2/grpc client carriers.
+// HTTPClientOptions configures the ws/h2/grpc/xhttp client carriers.
 type HTTPClientOptions struct {
-	Path       string                           // request path (grpc: the service name, the request goes to <Path>/Tun)
-	Host       string                           // Host header / :authority (default: the peer address)
-	Headers    map[string]string                // extra request headers
-	Secure     bool                             // TLS (wss, h2, grpc over TLS); false = ws, h2c
-	DialHook   func(net.Conn) (net.Conn, error) // dial hook on raw TCP socket before TLS/framing (fake-SNI)
-	ProbeGuard []byte                           // 3.3.8, opt-in (both ends): stamp every tunnel request with the key-derived X-Request-Id token the guarded server demands
-	TLS        TLSClientOptions
+	Path         string                           // request path (grpc: the service name, the request goes to <Path>/Tun)
+	Host         string                           // Host header / :authority (default: the peer address)
+	Headers      map[string]string                // extra request headers
+	Secure       bool                             // TLS (wss, h2, grpc over TLS); false = ws, h2c
+	DialHook     func(net.Conn) (net.Conn, error) // dial hook on raw TCP socket before TLS/framing (fake-SNI)
+	ProbeGuard   []byte                           // 3.3.8, opt-in (both ends): stamp every tunnel request with the key-derived X-Request-Id token the guarded server demands
+	XHTTPMode    string                           // xhttp: auto|packet-up|stream-up|stream-one (default packet-up)
+	XHTTPPadding string                           // xhttp: padding byte range "from-to" (default 100-1000)
+	XHTTPXmux    *xhttp.XmuxConfig                // xhttp: optional XMUX rotation config override
+	TLS          TLSClientOptions
 }
 
-// HTTPServerOptions configures the ws/h2/grpc server carriers.
+// HTTPServerOptions configures the ws/h2/grpc/xhttp server carriers.
 type HTTPServerOptions struct {
-	Path       string
-	Secure     bool   // serve TLS
-	CertFile   string // empty with KeyFile empty = self-signed in memory
-	KeyFile    string
-	Decoy      string // http(s) URL every non-tunnel request is reverse-proxied to (3.3.6); empty = the nginx pages
-	CC         *TCPCC
-	ProbeGuard []byte // 3.3.8, opt-in (both ends): a tunnel request without a valid key-derived X-Request-Id token is answered by the decoy/nginx pages, never by the tunnel (probeguard.go)
+	Path         string
+	Secure       bool   // serve TLS
+	CertFile     string // empty with KeyFile empty = self-signed in memory
+	KeyFile      string
+	Decoy        string // http(s) URL every non-tunnel request is reverse-proxied to (3.3.6); empty = the nginx pages
+	CC           *TCPCC
+	ProbeGuard   []byte // 3.3.8, opt-in (both ends): a tunnel request without a valid key-derived X-Request-Id token is answered by the decoy/nginx pages, never by the tunnel (probeguard.go)
+	XHTTPMode    string // xhttp: auto|packet-up|stream-up|stream-one (auto accepts all three)
+	XHTTPPadding string // xhttp: accepted padding byte range "from-to" (default 100-1000)
 }
 
 func normPath(p string) string {

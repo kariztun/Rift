@@ -11,7 +11,7 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE"
 GO=${GO:-$(command -v go || true)}
-[ -n "$GO" ] || { echo "BUILD_FAIL no-go (install Go 1.26+)"; exit 1; }
+[ -n "$GO" ] || { echo "BUILD_FAIL no-go (install Go 1.27+)"; exit 1; }
 VER=$(sed -n 's/^const Version = "\([0-9A-Za-z.+-]*\)".*/\1/p' rift/version.go)
 [ -n "$VER" ] || { echo "BUILD_FAIL version (rift/version.go)"; exit 1; }
 ARCHES=${*:-"amd64 arm64"}

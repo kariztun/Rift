@@ -14,6 +14,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	xtlsreality "github.com/kariztun/rift/internal/xtls/reality"
+	"github.com/kariztun/rift/internal/xtls/xhttp"
 )
 
 func runSessionRoundTrip(t *testing.T, cliIO PacketIO, srvRaw RawIO, key []byte, size int) {
@@ -346,6 +349,116 @@ func TestXHTTPDirectAndReverse(t *testing.T) {
 		if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(body), "nginx") {
 			t.Fatalf("expected nginx 404 decoy, got %d %q", resp.StatusCode, string(body))
 		}
+		if pad := resp.Header.Get("X-Padding"); pad != "" {
+			t.Fatalf("decoy response leaked X-Padding header: %q", pad)
+		}
+	})
+	t.Run("invalid_padding_gets_nginx_decoy", func(t *testing.T) {
+		ps, err := NewXHTTPPoolServer("127.0.0.1:0", key, HTTPServerOptions{Path: "/api/sync", Secure: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ps.Close()
+		sid := "0123456789abcdef0123456789abcdef"
+		req, err := http.NewRequest(http.MethodGet, "https://"+ps.Addr().String()+"/api/sync/"+sid, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Valid token, missing/invalid padding -> must behave identically to decoy with zero X-Padding leak.
+		req.Header.Set(xhttpTokenHdr, xhttpToken(key, sid))
+		cli := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+		resp, err := cli.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(body), "nginx") {
+			t.Fatalf("expected nginx 404 on invalid padding, got %d %q", resp.StatusCode, string(body))
+		}
+		if pad := resp.Header.Get("X-Padding"); pad != "" {
+			t.Fatalf("invalid-padding response leaked X-Padding header: %q", pad)
+		}
+	})
+	t.Run("packet_up_large_multichunk", func(t *testing.T) {
+		ps, err := NewXHTTPPoolServer("127.0.0.1:0", key, HTTPServerOptions{Path: "/api/sync", Secure: true, XHTTPMode: "packet-up"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, err := NewXHTTPPoolClient(ps.Addr().String(), 2, key, HTTPClientOptions{Path: "/api/sync", Secure: true, XHTTPMode: "packet-up"})
+		if err != nil {
+			_ = ps.Close()
+			t.Fatal(err)
+		}
+		runSessionRoundTrip(t, pc, ps, key, 1536<<10)
+	})
+	t.Run("stream_up_direct_and_reverse", func(t *testing.T) {
+		ps, err := NewXHTTPPoolServer("127.0.0.1:0", key, HTTPServerOptions{Path: "/api/sync", Secure: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, err := NewXHTTPPoolClient(ps.Addr().String(), 2, key, HTTPClientOptions{Path: "/api/sync", Secure: true, XHTTPMode: "stream-up"})
+		if err != nil {
+			_ = ps.Close()
+			t.Fatal(err)
+		}
+		runSessionRoundTrip(t, pc, ps, key, 128<<10)
+
+		ps2, err := NewXHTTPPoolServer("127.0.0.1:0", key, HTTPServerOptions{Path: "/api/sync", Secure: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc2, err := NewXHTTPPoolClient(ps2.Addr().String(), 2, key, HTTPClientOptions{Path: "/api/sync", Secure: true, XHTTPMode: "stream-up"})
+		if err != nil {
+			_ = ps2.Close()
+			t.Fatal(err)
+		}
+		runSessionRoundTrip(t, NewReverseListenIO(ps2), NewReverseDialRaw(pc2), key, 128<<10)
+	})
+	t.Run("stream_one_direct_and_reverse", func(t *testing.T) {
+		ps, err := NewXHTTPPoolServer("127.0.0.1:0", key, HTTPServerOptions{Path: "/api/sync", Secure: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, err := NewXHTTPPoolClient(ps.Addr().String(), 2, key, HTTPClientOptions{Path: "/api/sync", Secure: true, XHTTPMode: "stream-one"})
+		if err != nil {
+			_ = ps.Close()
+			t.Fatal(err)
+		}
+		runSessionRoundTrip(t, pc, ps, key, 128<<10)
+
+		ps2, err := NewXHTTPPoolServer("127.0.0.1:0", key, HTTPServerOptions{Path: "/api/sync", Secure: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc2, err := NewXHTTPPoolClient(ps2.Addr().String(), 2, key, HTTPClientOptions{Path: "/api/sync", Secure: true, XHTTPMode: "stream-one"})
+		if err != nil {
+			_ = ps2.Close()
+			t.Fatal(err)
+		}
+		runSessionRoundTrip(t, NewReverseListenIO(ps2), NewReverseDialRaw(pc2), key, 128<<10)
+	})
+	t.Run("xmux_rotation_under_load", func(t *testing.T) {
+		ps, err := NewXHTTPPoolServer("127.0.0.1:0", key, HTTPServerOptions{Path: "/api/sync", Secure: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, err := NewXHTTPPoolClient(ps.Addr().String(), 2, key, HTTPClientOptions{
+			Path:      "/api/sync",
+			Secure:    true,
+			XHTTPMode: "packet-up",
+			XHTTPXmux: &xhttp.XmuxConfig{
+				MaxConnections:   xhttp.RangeConfig{From: 1, To: 1},
+				MaxConcurrency:   xhttp.RangeConfig{From: 8, To: 8},
+				HMaxRequestTimes: xhttp.RangeConfig{From: 2, To: 2},
+				HMaxReusableSecs: xhttp.RangeConfig{From: 60, To: 60},
+			},
+		})
+		if err != nil {
+			_ = ps.Close()
+			t.Fatal(err)
+		}
+		runSessionRoundTrip(t, pc, ps, key, 1536<<10)
 	})
 	t.Run("custom_path_probeguard", func(t *testing.T) {
 		const cpath = "/api/1c0849689227"
@@ -684,25 +797,35 @@ func TestVisionDirectAndReverse(t *testing.T) {
 		defer ln.Close()
 		gotCh := make(chan string, 1)
 		go func() {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			defer c.Close()
-			_ = c.SetDeadline(time.Now().Add(3 * time.Second))
-			var got bytes.Buffer
-			buf := make([]byte, 64)
-			for !bytes.Contains(got.Bytes(), []byte("\r\n\r\n")) {
-				n, err := c.Read(buf)
-				if n > 0 {
-					got.Write(buf[:n])
-				}
+			for {
+				c, err := ln.Accept()
 				if err != nil {
-					break
+					return
 				}
+				go func(c net.Conn) {
+					defer c.Close()
+					_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+					var got bytes.Buffer
+					buf := make([]byte, 64)
+					for !bytes.Contains(got.Bytes(), []byte("\r\n\r\n")) {
+						n, err := c.Read(buf)
+						if n > 0 {
+							if got.Len() == 0 && buf[0] == 0x16 {
+								// Ignore TLS post-handshake probe from EnsurePostHandshakeDetected.
+								return
+							}
+							got.Write(buf[:n])
+						}
+						if err != nil {
+							break
+						}
+					}
+					if bytes.HasPrefix(got.Bytes(), []byte("GET /probe")) {
+						gotCh <- got.String()
+						_, _ = io.WriteString(c, "PLAIN-COVER-REPLY")
+					}
+				}(c)
 			}
-			gotCh <- got.String()
-			_, _ = io.WriteString(c, "PLAIN-COVER-REPLY")
 		}()
 		ps, err := NewVisionPoolServerOptions("127.0.0.1:0", key, VisionServerOptions{
 			CoverAddr: ln.Addr().String(),
@@ -731,29 +854,51 @@ func TestVisionDirectAndReverse(t *testing.T) {
 		}
 	})
 	t.Run("reality_sessionid_crypto", func(t *testing.T) {
-		var cr [32]byte
-		_, _ = rand.Read(cr[:])
-		now := time.Now().Unix()
-		sid := visionBuildRealitySessionID(key, cr[:], now)
-		if _, ok := visionVerifyRealitySessionID(key, cr[:], sid[:], now); !ok {
-			t.Fatal("valid SessionID failed verification")
+		priv1, pub1, sid1, err := xtlsreality.DeriveKeysFromPSK(key)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, ok := visionVerifyRealitySessionID([]byte("wrong-key-0123456789abcdefghijkl"), cr[:], sid[:], now); ok {
-			t.Fatal("wrong PSK accepted")
+		priv2, pub2, sid2, err := xtlsreality.DeriveKeysFromPSK(key)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, ok := visionVerifyRealitySessionID(key, cr[:], sid[:], now+301); ok {
-			t.Fatal("expired SessionID (+301s) accepted")
+		if !bytes.Equal(priv1.Bytes(), priv2.Bytes()) || !bytes.Equal(pub1, pub2) || sid1 != sid2 {
+			t.Fatal("DeriveKeysFromPSK not deterministic")
 		}
-		if _, ok := visionVerifyRealitySessionID(key, cr[:], sid[:], now-301); ok {
-			t.Fatal("future SessionID (-301s) accepted")
+		_, wrongPub, wrongSID, err := xtlsreality.DeriveKeysFromPSK([]byte("wrong-key-0123456789abcdefghijkl"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		seen := make(map[[32]byte]bool, 200)
-		for i := 0; i < 200; i++ {
-			s := visionBuildRealitySessionID(key, cr[:], now)
-			if seen[s] {
-				t.Fatalf("duplicate SessionID at iter %d", i)
-			}
-			seen[s] = true
+		if bytes.Equal(pub1, wrongPub) || sid1 == wrongSID {
+			t.Fatal("distinct PSKs produced identical REALITY credentials")
+		}
+		names := xtlsreality.ServerNamesFor("127.0.0.1:443", "cover.example.test", DefaultVisionSNI)
+		if !names["cover.example.test"] {
+			t.Fatalf("expected cover.example.test in ServerNames, got %+v", names)
+		}
+		// Wrong-PSK client must fail against authentic XTLS REALITY server and hit cover fallback.
+		coverAddr, hits := startMockCoverTLSServer(t, "cover.example.test")
+		ps, err := NewVisionPoolServerOptions("127.0.0.1:0", key, VisionServerOptions{
+			CoverAddr: coverAddr,
+			SNI:       "cover.example.test",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ps.Close()
+		pc, err := NewVisionPoolClient(ps.Addr().String(), 1, []byte("wrong-key-0123456789abcdefghijkl"), TLSClientOptions{
+			ServerName: "cover.example.test",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pc.Close()
+		time.Sleep(400 * time.Millisecond)
+		if pc.Conns() != 0 {
+			t.Fatal("wrong PSK Vision client connected to REALITY server")
+		}
+		if hits.Load() == 0 {
+			t.Fatal("expected wrong PSK client to be transparently forwarded to cover server")
 		}
 	})
 	t.Run("vision_cover_addr", func(t *testing.T) {

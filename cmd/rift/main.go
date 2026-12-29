@@ -219,7 +219,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	mtu := fs.Int("mtu", 0, "datagram size cap incl. header/tag, 256-1400 (tcp|tls|ws|wss|h2|h2c|grpc: up to 16384) (0 = the carrier default: 640 icmp, 1400 udp, 4096 tcp-based)")
 	memBudget := fs.Int("mem-budget", 0, "MB of stream buffers (send data and grown receive windows) the whole process may hold before every stream shrinks to small buffers (0 = an eighth of the RAM, divided by the number of *.yml configs in the -config directory since 3.3.6, at least 64 MB) (3.2.0: one fast client took a server to 2 GB)")
 	winMax := fs.Int("win-max", 0, "both ends: cap the per-stream receive window in MB, clamped to 4-64 (0 = auto-tuned from host RAM: 4 on lean VPS, 16 on 2-4GB, 32-64 on high-perf VPS) (3.0.3). Windows are receiver-driven, so this bounds what the PEER's sender buffers per stream. Set it explicitly to override auto-tuning")
-	path := fs.String("path", "/rift", "client/server, ws|wss|h2|h2c|grpc carrier: URL path (grpc: service name, requests go to <path>/Tun)")
+	path := fs.String("path", "/rift", "client/server, ws|wss|h2|h2c|grpc|xhttp carrier: URL path (grpc: service name, requests go to <path>/Tun)")
+	xhttpMode := fs.String("xhttp-mode", "auto", "xhttp carrier: auto|packet-up|stream-up|stream-one (client default: packet-up; server auto accepts all three)")
 	decoy := fs.String("decoy", "", "listening side, ws|wss|h2|h2c|grpc carrier: reverse-proxy every request that is not a tunnel request to this http(s) URL instead of the built-in nginx pages (3.3.6; empty = off)")
 	tlsFP := fs.String("fp", "go", "client (also a -reverse server), tls|wss|h2|grpc carriers: TLS ClientHello fingerprint go|chrome|firefox|safari|edge|random; go is the standard library's (client only, 2.2.0; server unchanged)")
 	echMode := fs.String("ech", "off", "client, tls|wss|h2|grpc carriers: Encrypted Client Hello: off|auto|ladder|<base64 ECHConfigList>; auto reads the HTTPS DNS record of the SNI/host name over DNS-over-HTTPS (1.1.1.1, 1.0.0.1, 8.8.8.8, 9.9.9.9 raced in parallel; the last good config is kept if they all fail); ladder = auto plus a second rung for hijacked networks (2.9.0): when every direct DoH server fails, the query goes through the tunnel's built-in DNS relay (server target port 53, the speed-test pattern), so a wss+ECH tunnel bootstraps on an ICMP-only route; both ends need 2.9.0 (old server: the relay port is just a failed local dial, the ladder falls back to no ECH)")
@@ -366,6 +367,10 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	}
 	if *fecMode != "off" && *fecMode != "auto" {
 		return fmt.Errorf("-fec must be off or auto, got %q", *fecMode)
+	}
+	normXHTTP, err := rift.NormXHTTPMode(*xhttpMode)
+	if err != nil {
+		return err
 	}
 	if *udpIdle < time.Second { // a shorter idle makes the janitor reap flows mid-burst and UDP silently dies (audit 2026-10-22)
 		return fmt.Errorf("-udp-idle must be at least 1s, got %v", *udpIdle)
@@ -1127,7 +1132,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		case "ws", "wss", "h2", "h2c", "grpc", "xhttp":
 			secure := carrier == "wss" || carrier == "h2" || (carrier == "grpc" || carrier == "xhttp") && !*plain
 			if lis {
-				so := rift.HTTPServerOptions{Path: *path, Secure: secure, CertFile: *tlsCert, KeyFile: *tlsKey, Decoy: *decoy, CC: cc, ProbeGuard: pgKey}
+				so := rift.HTTPServerOptions{Path: *path, Secure: secure, CertFile: *tlsCert, KeyFile: *tlsKey, Decoy: *decoy, CC: cc, ProbeGuard: pgKey, XHTTPMode: normXHTTP}
 				switch carrier {
 				case "ws", "wss":
 					ps, err = rift.NewWSPoolServer(listen, so)
@@ -1139,7 +1144,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					ps, err = rift.NewH2PoolServer(listen, so)
 				}
 			} else {
-				co := rift.HTTPClientOptions{Path: *path, Host: *host, Secure: secure, Headers: map[string]string{}, ProbeGuard: pgKey}
+				co := rift.HTTPClientOptions{Path: *path, Host: *host, Secure: secure, Headers: map[string]string{}, ProbeGuard: pgKey, XHTTPMode: normXHTTP}
 				co.TLS.ServerName = *sni
 				co.TLS.NoPQ = smallCH
 				co.TLS.Fingerprint, co.TLS.ECH, co.TLS.Frag, co.TLS.Logf = *tlsFP, *echMode, *tlsFrag, logf

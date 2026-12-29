@@ -178,8 +178,8 @@ func pickCarrier(auto bool, head func(io.Writer)) string {
 	add("", "grpc", "gRPC, for CDNs that allow it")
 	add("", "h2", "HTTP/2")
 	add("0", "h2c", "HTTP/2 without TLS (a CDN or proxy that ends TLS)")
-	add("", "xhttp", "SplitHTTP GET+POST over HTTP/2 + TLS; works behind CDNs")
-	add("", "vision", "REALITY TLS 1.3 with real cover site passthrough")
+	add("", "xhttp", "Xray XHTTP (packet-up/stream + xmux) over HTTP/2 + TLS; CDN-ready")
+	add("", "vision", "XTLS REALITY X25519 + Vision TLS 1.3 with cover passthrough")
 	add("", "stealth", "ChaCha20 full-stream obfuscated TCP")
 	add("", "sudoku", "key-derived low-entropy printable ASCII codec")
 	add("", "chameleon", "rotates 3 covers on a single port")
@@ -232,8 +232,8 @@ func pickReverseCarrier(head func(io.Writer)) string {
 		{Label: "grpc", Desc: "gRPC, for CDNs that allow it"},
 		{Label: "h2", Desc: "HTTP/2"},
 		{Label: "h2c", Desc: "HTTP/2 without TLS (a CDN or proxy that ends TLS)"},
-		{Label: "xhttp", Desc: "SplitHTTP GET+POST over HTTP/2 + TLS"},
-		{Label: "vision", Desc: "REALITY TLS 1.3 with real cover site passthrough"},
+		{Label: "xhttp", Desc: "Xray XHTTP (packet-up/stream + xmux) over HTTP/2 + TLS"},
+		{Label: "vision", Desc: "XTLS REALITY X25519 + Vision TLS 1.3 with cover passthrough"},
 		{Label: "stealth", Desc: "ChaCha20 full-stream obfuscated TCP"},
 		{Label: "sudoku", Desc: "key-derived low-entropy printable ASCII codec"},
 		{Label: "chameleon", Desc: "rotates 3 covers on a single port"},
