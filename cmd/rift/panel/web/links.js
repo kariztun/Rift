@@ -893,8 +893,16 @@ function bondFlowCard(t){
     syncTimers.forEach(clearTimeout);if(ro)ro.disconnect();closePop();
   });
 
+  const savedBtn=canEdit?btn(tr('savedResultsBtn'),'',()=>askTest(n),'list'):null;
+  if(savedBtn){
+    savedBtn.hidden=true;
+    get(P(n)+'/carriers').then(j=>{if(!closed&&j&&Array.isArray(j.rows)&&j.rows.length>0)savedBtn.hidden=false});
+  }
+  const addLegBtn=canEdit&&t.paired&&!t.reverse&&!SHAPES.test(t.carrier||'')?btn(tr('addLeg'),'',()=>addRev(t),'plus'):null;
+  const hdrActs=(savedBtn||addLegBtn)?h('div.wb',null,savedBtn,addLegBtn):null;
+
   return card('c12 bf-card',[tr('bondedCarriersTitle'),small(tr('bondLegsCount',{n:legs(t)}))],
-    canEdit&&t.paired&&!t.reverse&&!SHAPES.test(t.carrier||'')?btn(tr('addLeg'),'',()=>addRev(t),'plus'):null,
+    hdrActs,
     stage,emptyMsg,kernRow(n));
 }
 
@@ -904,7 +912,7 @@ function linkCard(t){
     const far=placeOf(t);box.replaceChildren(top,h('div.kv',null,h('span',null,tr('directionLabel')),h('span.ltr',null,(t.reverse===iran(t)?far:hereName())+' → '+(t.reverse===iran(t)?hereName():far))));if(t.peer)box.append(h('div.kv',null,h('span',null,iran(t)?tr('exitLabel'):'Address'),h('span.m',null,t.peer)));if(!iran(t))return;
     const j=await get(P(n)+'/carriers'),rows=((j&&j.rows)||[]).map(r=>r.split('|')).filter(r=>r[0]==='ok').map(r=>({l:r[1],d:+r[2],u:+r[3],r:+r[4]})).sort((a,b)=>b.d-a.d),peak=Math.max(1,...rows.map(r=>r.d)),use=(j&&j.use)||[];
     if(rows.length)box.append(h('div.blk2',null,h('div.flr',null,h('span.fl',null,tr('otherWays')),h('span.dim',null,tr('testedAgo',{ago:ago(j.at)}))),rows.filter(r=>!use.includes(r.l)).slice(0,4).map(r=>h('div.ow',null,h('b.ltr',{title:r.l},r.l),h('div.trk',null,h('i',{css:{width:r.d/peak*100+'%'}})),h('span.n',null,r.d.toFixed(1)+' MB/s'),btn(tr('useBtn'),'',()=>useCarrier(n,[r.l])))),btn(tr('allResults'),'mt',()=>lastResults(n,j))));
-    else box.append(h('div.blk2.none',null,h('p.mut',null,tr('noCarrierTest',{far})),btn(tr('testCarriers'),'',()=>askTest(n),'swap')))};
+    else box.append(h('div.blk2.none',null,h('p.mut',null,tr('noCarrierTest',{far})),btn(tr('testCarriers'),'',()=>askTest(n,{forceNew:true}),'swap')))};
   draw();
   return card('lnkc',tr('carrierLabel'),iran(t)&&t.paired&&!t.reverse&&!SHAPES.test(t.carrier||'')?btn(tr('addLeg'),'',()=>addRev(t),'plus'):null,box,kernRow(n));
 }
