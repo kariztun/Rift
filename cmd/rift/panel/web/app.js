@@ -1,10 +1,10 @@
 // Panel shell: floating obsidian topbar, router, mobile bar, bilingual EN/FA toggle, instant Ctrl+K, theme, login.
-import { $, $$, h, ico, btn, ib, spin, modal, closeAll, dlg, leave, renew, place as put, tickLive, tipOff, store, nowD } from './ui.js';
-import { S, api, get, hooks, tunnels, statusOf, isUp, loadOverview, openLive, stopStore, pollJobs, running, behind, latest, loadAllPorts, loadTraffic, loadTests, loadUptime, loadRange, loadHosts, cityOf, hereName, firstJob, jobsKnown } from './store.js';
+import { $, $$, h, ico, btn, ib, spin, modal, closeAll, dlg, leave, renew, place as put, tickLive, tipOff, store, nowD, menu, toast } from './ui.js';
+import { S, api, act, get, hooks, tunnels, statusOf, isUp, loadOverview, openLive, stopStore, pollJobs, running, behind, latest, loadAllPorts, loadTraffic, loadTests, loadUptime, loadRange, loadHosts, cityOf, hereName, firstJob, jobsKnown } from './store.js';
 import { startGlobe, stopGlobe } from './map.js';
 import { openJob, jobsPage } from './jobs.js';
 import { overviewPage } from './overview.js';
-import { tunnelsPage, edits, quickTunnel } from './tunnels.js';
+import { tunnelsPage, edits, quickTunnel } from './links.js';
 import { serversPage, updateAll, quickHere, quickExit } from './servers.js';
 import { trafficPage } from './traffic.js';
 import { activityPage, needs } from './activity.js';
@@ -110,12 +110,31 @@ function buildTopBar() {
   const bellBtn = h('button.icon-pill', { type: 'button', 'aria-label': t('activity'), onclick: () => go('activity') }, ico('bell'), bellDot);
   const upBtn = h('button.icon-pill.up-pill', { type: 'button', hidden: true, onclick: () => updateAll() }, ico('down'), h('span', null, t('updateBtn')));
   const lvDot = h('i.lv-dot');
-  const hostName = h('span.ltr', null, '');
-  const hostRole = h('span.host-avatar.ltr', null, 'IR');
+  const profUser = h('span.ltr.prof-user', null, '');
+  const profRole = h('span.role-chip.mono.ltr', null, '');
+  const profAvatar = h('span.host-avatar.ltr', null, 'U');
+  const profBtn = h('button.host-pill.profile-pill', {
+    type: 'button',
+    'aria-label': t('profileMenu'),
+    onclick: () => {
+      if (!S.ov) return;
+      const isKh = S.ov.host.role === 'kharej';
+      const next = isKh ? 'iran' : 'kharej';
+      menu(profBtn, [
+        ['swap', isKh ? t('switchToEntry') : t('switchToExit'), async () => {
+          const r = await act('settings/role', { method: 'PUT', body: { role: next } });
+          if (r) { toast(isKh ? t('roleSetEntry') : t('roleSetExit')); await loadOverview(); }
+        }],
+        ['user', t('accountSecurity'), () => go('settings/account')],
+        null,
+        ['out', t('signOut'), logout, 1],
+      ]);
+    }
+  }, profAvatar, profUser, profRole, lvDot);
   const outBtn = ib('out', t('signOut'), logout);
   const brandVer = h('span.brand-ver.mono', null, '');
   const brand = h('button.brand-btn', { type: 'button', onclick: () => go('overview') },
-    brandMark(), h('span.brand-name.ltr', null, (S.me && S.me.product) || ''), brandVer);
+    brandMark(), h('span.brand-name.ltr', null, (S.me && S.me.product) || 'Rift'), brandVer);
 
   $('#side').replaceChildren(
     brand,
@@ -126,10 +145,23 @@ function buildTopBar() {
       qBtn,
       thBtn,
       bellBtn,
-      h('div.host-pill', null, hostRole, hostName, lvDot),
+      profBtn,
       outBtn));
-  TB = { navBtns, langBtn, thBtn, bellDot, upBtn, lvDot, hostName, hostRole, brandVer, qBtn, bellBtn };
+  TB = { navBtns, langBtn, thBtn, bellDot, upBtn, lvDot, profUser, profRole, profAvatar, brandVer, qBtn, bellBtn };
   themeIcon();
+}
+
+function roleChipText(o) {
+  const cc = (S.ov && S.ov.geo && o.ip && S.ov.geo[o.ip] && S.ov.geo[o.ip].cc) || '';
+  if (o.role === 'kharej') return 'EXIT' + (cc ? ' · ' + cc : '');
+  if (o.role === 'iran') return 'ENTRY' + (cc ? ' · ' + cc : '');
+  if (o.role === 'mixed') return 'MIXED';
+  return cc || 'AUTO';
+}
+
+function userMonogram(u) {
+  const clean = String(u || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  return clean.slice(0, 2) || 'OP';
 }
 
 function topBar() {
@@ -153,8 +185,11 @@ function topBar() {
   TB.bellDot.hidden = !nd.length;
   TB.upBtn.hidden = !B.length || r.some(x => /^update/.test(x.kind));
   TB.upBtn.lastChild.textContent = t('updateBtn') + ' ' + (latest() || '');
-  TB.hostName.textContent = o.host.name || 'server';
-  TB.hostRole.textContent = o.host.role === 'kharej' ? 'EX' : o.host.role === 'mixed' ? 'MX' : 'IR';
+  const uName = (S.me && S.me.user) || 'admin';
+  TB.profUser.textContent = uName;
+  TB.profAvatar.textContent = userMonogram(uName);
+  TB.profRole.textContent = roleChipText(o.host);
+  TB.profRole.className = 'role-chip mono ltr' + (o.host.role === 'kharej' ? ' exit' : o.host.role === 'iran' ? ' entry' : '');
   TB.brandVer.textContent = 'v' + (o.host.version || '1.0.0');
   TB.lvDot.classList.toggle('off', !S.on);
   TB.lvDot.title = S.on ? t('live') : t('reconnecting');
@@ -243,7 +278,8 @@ addEventListener('langchange', () => {
   if (S.ov && S.me) { topBar(); redraw(true); }
 });
 
-const pre = document.title;
+const pre = /^ip-\d+-\d+-\d+-\d+$/i.test(document.title) ? 'Rift' : (document.title || 'Rift');
+document.title = pre;
 let ticket = '', ck = 0, ov = 0;
 const f1 = $('#f1'), f2 = $('#f2');
 const otp = Array.from({ length: 6 }, (_, i) => h('input', { inputmode: 'numeric', maxlength: 1, 'aria-label': 'Digit ' + (i + 1), autocomplete: i ? 'off' : 'one-time-code' }));

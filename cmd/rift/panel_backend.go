@@ -873,5 +873,14 @@ func (mgrBackend) PairRotate(via []string) error {
 }
 func (mgrBackend) PairForget(name string) error  { return mgr.PairForget(name) }
 func (mgrBackend) PanelFirewall(open, close int) { mgr.PanelFirewall(open, close) }
+func (mgrBackend) SetRole(role string) error     { return mgr.SetServerSide(role) }
+func (mgrBackend) CheckPorts(mapSpec string, panelPort int) []panel.PortCheck {
+	checks := mgr.CheckEntryPorts(mapSpec, panelPort)
+	out := make([]panel.PortCheck, len(checks))
+	for i, pc := range checks {
+		out[i] = panel.PortCheck{Spec: pc.Spec, Local: pc.Local, Target: pc.Target, Proto: pc.Proto, Free: pc.Free, Reason: pc.Reason}
+	}
+	return out
+}
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }

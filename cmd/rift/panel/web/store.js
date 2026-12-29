@@ -58,7 +58,7 @@ const CAPS=['tunnel','create','manage','full'];export const may=(k,need)=>!CAPS.
 export const behind=()=>{const o=S.ov,L=o&&o.latest;return L?[o.host.version&&newer(L,o.host.version)&&'this server',...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)&&may(k,'full')).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
 /* ---- live: one sample a second, five minutes kept per tunnel ---- */
 const KEEP=320;
-export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hist[n]=S.hist[n]||[];a.seeded=true;const d=await get('tunnels/'+enc(n)+'/history'),t=tun(n);if(!Array.isArray(d)||d.length<2||d.some(x=>x.bytes_in===undefined))return; // an engine before 4.0.1 kept no byte totals
+export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hist[n]=S.hist[n]||[];a.seeded=true;const d=await get('links/'+enc(n)+'/history'),t=tun(n);if(!Array.isArray(d)||d.length<2||d.some(x=>x.bytes_in===undefined))return; // an engine before 4.0.1 kept no byte totals
   const out=[];
   for(let i=1;i<d.length;i++){const dt=Math.max(1,d[i].t-d[i-1].t);let dn=(d[i].bytes_in-d[i-1].bytes_in)/dt,up=(d[i].bytes_out-d[i-1].bytes_out)/dt;if(dn<0||up<0)dn=up=0;if(t&&t.role==='Kharej')[dn,up]=[up,dn];
     out.push({t:d[i].t,d:dn,u:up,r:d[i].srtt_ms||0,l:0})}
@@ -109,7 +109,7 @@ export const toastErr=m=>toast(m,true);
 S.ports={};S.tr=null;S.tp={};S.uptime=null;const at={};
 const every=(k,ms,f)=>{const n=Date.now();if(at[k]&&n-at[k]<ms)return Promise.resolve(false);at[k]=n;return f().then(()=>true)};
 export const stale=k=>{delete at[k]};
-export const loadPorts=(n,ms=15000)=>every('p:'+n,ms,async()=>{const j=await get('tunnels/'+enc(n)+'/ports');if(j)S.ports[n]=j.ports||[]});
+export const loadPorts=(n,ms=15000)=>every('p:'+n,ms,async()=>{const j=await get('links/'+enc(n)+'/ports');if(j)S.ports[n]=j.ports||[]});
 export const loadAllPorts=()=>Promise.all(tunnels().filter(t=>t.active).map(t=>loadPorts(t.name))).then(a=>a.some(Boolean));
 export const loadTraffic=(d=30,ms=60000)=>every('tr'+d,ms,async()=>{const j=await get('traffic?days='+d);if(j){S.tr=j;S.trDays=d}});
 export const loadRange=h=>every('tp'+h,h>1?60000:15000,async()=>{const j=await get('throughput?h='+h);if(j)S.tp[h]=j});

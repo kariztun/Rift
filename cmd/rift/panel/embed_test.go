@@ -10,7 +10,7 @@ import (
 // The dev server reads web/ from disk; a release serves the embedded copy. Every file of it must arrive with a type the
 // browser accepts (a module with the wrong one does not run, and nosniff forbids guessing).
 func TestEveryEmbeddedFileIsServed(t *testing.T) {
-	want := map[string]string{"js": "javascript", "css": "text/css", "woff2": "font/woff2", "html": "text/html"}
+	want := map[string]string{"js": "javascript", "css": "text/css", "woff2": "font/woff2", "html": "text/html", "svg": "image/svg+xml"}
 	s, _ := newTestServer(t, "")
 	n := 0
 	fs.WalkDir(webFS, "web", func(p string, d fs.DirEntry, err error) error {

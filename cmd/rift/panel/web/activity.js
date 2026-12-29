@@ -5,7 +5,7 @@ import {ribbons,month} from './charts.js';
 import {jobList,runSpeed,askTest,KIND,openJob} from './jobs.js';
 import {unit} from './live.js';
 import {go} from './app.js';
-import {limitPort} from './tunnels.js';
+import {limitPort} from './links.js';
 import {t as tr} from './i18n.js';
 
 const since=a=>a.since?'for '+dur(nowS()-a.since):'';

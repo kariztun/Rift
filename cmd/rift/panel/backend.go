@@ -50,6 +50,18 @@ type Backend interface {
 	// labels it runs on (4.0.2).
 	Carriers(name string) (at int64, preset string, rows, inUse []string)
 	ACPreset(name, preset string) (argv []string, err error) // argv: run here as a job; nil: done on Kharej
+	SetRole(role string) error
+	CheckPorts(mapSpec string, panelPort int) []PortCheck
+}
+
+// PortCheck reports whether one entry-side forwarding port is free before running carrier tests.
+type PortCheck struct {
+	Spec   string `json:"spec"`
+	Local  int    `json:"local"`
+	Target int    `json:"target"`
+	Proto  string `json:"proto"`
+	Free   bool   `json:"free"`
+	Reason string `json:"reason"`
 }
 
 // PortUse is one public port of a tunnel, from its /ports.
@@ -102,6 +114,7 @@ type Host struct {
 	WatMemMB  float64 `json:"rift_mem_mb"`
 	WatProcs  int     `json:"rift_procs"`
 	Role      string  `json:"role"` // this server's side: kharej, iran, mixed, "" (not set, no tunnels)
+	RoleAuto  bool    `json:"role_auto,omitempty"`
 	// EngineMode (4.7.0): "single" (single-daemon supervisor), "per-unit" (one service per tunnel), or "" (older exit server).
 	EngineMode    string `json:"engine_mode,omitempty"`
 	DaemonStale   bool   `json:"daemon_stale,omitempty"`

@@ -72,7 +72,8 @@ rm -f "$OUT_TMP"
 cat >"$TMPDIR/header.tmpl" <<'HEADEREOF'
 #!/usr/bin/env bash
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
-set -euo pipefail
+set -uo pipefail
+shopt -s extglob
 
 # Rift __VERSION__ offline installer for linux/__ARCH__
 # Installs: /usr/local/bin/rift, /usr/local/bin/rprobe, /usr/local/bin/rift-manager -> /usr/local/bin/rift,
@@ -84,6 +85,7 @@ set -euo pipefail
 #   sudo bash rift-v__VERSION__-installer-__ARCH__.sh --rollback  # restore previous binary backup
 
 VERSION="__VERSION__"
+VER_TAG="v${VERSION#v}"
 EXPECTED_ARCH="__ARCH__"
 EXPECTED_TAR_SHA256="__EXPECTED_TAR_SHA256__"
 EXPECTED_RIFT_SHA256="__EXPECTED_RIFT_SHA256__"
@@ -102,38 +104,255 @@ SOCK="$RUN/daemon.sock"
 UNIT="/etc/systemd/system/rift@.service"
 DAEMON_UNIT="/etc/systemd/system/riftd.service"
 
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *UTF-8*|*utf8*) ;; *) export LC_ALL=C.UTF-8 2>/dev/null || true ;; esac
+
+# ======================================================================================
+#  Terminal UI: graphite + electric violet accent, framed wordmark, checklist & cards
+# ======================================================================================
+IS_TTY=0; [ -t 1 ] && IS_TTY=1
+USE_COLOR=0
+if [ "${RIFT_FORCE_COLOR:-0}" = 1 ] || { [ "$IS_TTY" = 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; }; then USE_COLOR=1; fi
+NCOL=8
+if [ "$USE_COLOR" = 1 ]; then
+  NCOL=$(tput colors 2>/dev/null || echo 8)
+  case "${TERM:-}" in *256color*) NCOL=256 ;; esac
+  case "$NCOL" in ''|*[!0-9]*) NCOL=8 ;; esac
+  RST=$'\e[0m'; BOLD=$'\e[1m'; RED=$'\e[31m'; GRN=$'\e[32m'; YEL=$'\e[33m'; GRY=$'\e[90m'
+  if [ "$NCOL" -ge 256 ]; then CYN=$'\e[38;5;141m'; else CYN=$'\e[36m'; fi
+else
+  RST=''; BOLD=''; RED=''; GRN=''; YEL=''; CYN=''; GRY=''
+fi
+ANIM=0
+if [ "$IS_TTY" = 1 ] && [ "${RIFT_NO_ANIM:-0}" != 1 ]; then ANIM=1; fi
+
+SPIN_PID=''
+TMP=''
+TMP_RIFT=''
+TMP_RPROBE=''
+TERM_COLS=80
+BOXW=74
+term_cols() {
+  local c=${COLUMNS:-}
+  if [ -z "$c" ] && [ "$IS_TTY" = 1 ]; then c=$(tput cols 2>/dev/null || echo 80); fi
+  case "$c" in ''|*[!0-9]*) c=80 ;; esac
+  [ "$c" -lt 30 ] && c=30
+  TERM_COLS=$c
+}
+box_w() {
+  term_cols
+  local w=$((TERM_COLS - 4))
+  [ "$w" -gt 74 ] && w=74
+  [ "$w" -lt 42 ] && w=42
+  BOXW=$w
+}
+cur_hide() { [ "$IS_TTY" = 1 ] && [ "$ANIM" = 1 ] && printf '\e[?25l'; return 0; }
+cur_show() { [ "$IS_TTY" = 1 ] && printf '\e[?25h'; return 0; }
+kill_spin() {
+  if [ -n "$SPIN_PID" ]; then kill "$SPIN_PID" 2>/dev/null; wait "$SPIN_PID" 2>/dev/null; SPIN_PID=''; fi
+  return 0
+}
+cleanup() {
+  kill_spin
+  cur_show
+  [ -n "$TMP_RIFT" ] && rm -f "$TMP_RIFT"
+  [ -n "$TMP_RPROBE" ] && rm -f "$TMP_RPROBE"
+  [ -n "$TMP" ] && rm -rf "$TMP"
+  return 0
+}
+trap cleanup EXIT
+trap 'cleanup; printf "\n"; exit 130' INT
+trap 'cleanup; exit 143' TERM HUP
+
+rep() { local s; printf -v s '%*s' "$2" ''; printf '%s' "${s// /$1}"; }
+VLEN=0
+vlen() { local s=${1//$'\e'\[*([0-9;?])[a-zA-Z]/}; VLEN=${#s}; }
+strip_ansi() { printf '%s' "${1//$'\e'\[*([0-9;?])[a-zA-Z]/}"; }
+fit_plain() { # text max -> truncated plain text
+  local s=$1 m=$2
+  [ "$m" -le 0 ] && { printf ''; return 0; }
+  if [ "${#s}" -le "$m" ]; then printf '%s' "$s"
+  elif [ "$m" -eq 1 ]; then printf '%s' "${s:0:1}"
+  else printf '%s…' "${s:0:$((m-1))}"; fi
+}
+ok()   { printf '  %s✔%s %s\n' "$GRN" "$RST" "$*"; }
+warn() { printf '  %s!%s %s\n' "$YEL" "$RST" "$*"; }
+err()  { printf '  %s✘%s %s\n' "$RED" "$RST" "$*"; }
+hint() { printf '  %s%s%s\n' "$GRY" "$*" "$RST"; }
+die()  { cur_show; err "$*"; exit 1; }
+hr()   { box_w; printf '  %s%s%s\n' "$GRY" "$(rep ─ "$BOXW")" "$RST"; }
+key_label() { printf '%s[%s]%s' "$CYN" "$1" "$RST"; }
+
+# Signature mark: 22-col architectural RIFT wordmark inside a rounded obsidian card
+RIFT_WORD=(
+  '┏━━┓  ━┳━  ┏━━╸  ━━┳━━'
+  '┣━┳┛   ┃   ┣━╸     ┃  '
+  '╹ ┗━  ━┻━  ╹       ╹  '
+)
+META_TELEGRAM='@kariztun'
+
+banner_frame() { # wc show_side clr
+  local wc=$1 show_side=$2 clr=${3:-0} i pfx='' inner=72
+  local side=("Rift · Spatial Tunnel Engine" "github.com/kariztun/rift" "t.me/${META_TELEGRAM#@}")
+  [ "$clr" = 1 ] && pfx=$'\r\e[K'
+  if [ "$show_side" = 1 ]; then
+    printf '%s  %s╭%s╮%s\n' "$pfx" "$GRY" "$(rep ─ "$inner")" "$RST"
+    for i in 0 1 2; do
+      local sl=${side[$i]}
+      local pad=$((inner - 2 - 22 - 5 - ${#sl}))
+      [ "$pad" -lt 1 ] && pad=1
+      printf '%s  %s│%s  %s%s%s  %s│%s  %s%s%s%s%s│%s\n' "$pfx" \
+        "$GRY" "$RST" "$wc" "${RIFT_WORD[$i]}" "$RST" "$GRY" "$RST" \
+        "$GRY" "$sl" "$RST" "$(rep ' ' "$pad")" "$GRY" "$RST"
+    done
+    printf '%s  %s╰%s╯%s\n' "$pfx" "$GRY" "$(rep ─ "$inner")" "$RST"
+  else
+    for i in 0 1 2; do
+      printf '%s  %s%s%s\n' "$pfx" "$wc" "${RIFT_WORD[$i]}" "$RST"
+    done
+  fi
+}
+
+banner() { # [1 = snappy reveal] : adapts to >=78, 56-77, and <56 cols
+  local anim=${1:-0} show_side=0
+  term_cols
+  if [ "$TERM_COLS" -lt 44 ]; then
+    printf '  %s◈%s %sRift%s %s· %s%s\n' "$CYN" "$RST" "$BOLD" "$RST" "$GRY" "github.com/kariztun/rift" "$RST"
+    return 0
+  fi
+  if [ "$TERM_COLS" -ge 78 ]; then show_side=1; fi
+
+  if [ "$anim" = 1 ] && [ "$show_side" = 0 ]; then
+    cur_hide
+    banner_frame "$GRY" 0 1
+    sleep 0.06
+    printf '\e[3A'
+    banner_frame "$CYN" 0 1
+    sleep 0.06
+    cur_show
+  else
+    banner_frame "$CYN" "$show_side" 0
+  fi
+  [ "$show_side" = 1 ] || printf '  %sSpatial Tunnel Engine · github.com/kariztun/rift%s\n' "$GRY" "$RST"
+  return 0
+}
+
+page() { # title [subtitle] : renders in-flow without wiping scrollback (\e[3J)
+  echo
+  if [ "$ANIM" = 1 ]; then banner 1; else banner 0; fi
+  echo
+  printf '  %s%s%s%s\n' "$BOLD" "$1" "$RST" "${2:+  ${GRY}$2${RST}}"
+  hr; echo
+}
+
+# ---- step checklist: bounded single-line rows, deferred warnings ----
+SPIN_FR=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+CL_LABELS=(); CL_N=0; DETAIL=''; ERRMSG=''; WARNINGS=()
+cl_row() { # idx text : rewrite checklist row idx in place
+  local up=$((CL_N - $1))
+  printf '\e[%dA\r\e[K%s\e[%dB\r' "$up" "$2" "$up"
+}
+cl_init() {
+  local l
+  CL_LABELS=("$@"); CL_N=$#
+  [ "$ANIM" = 1 ] || return 0
+  for l in "$@"; do printf '  %s·%s %s%-15s%s\n' "$GRY" "$RST" "$GRY" "$l" "$RST"; done
+}
+cl_start() { # idx
+  [ "$ANIM" = 1 ] || return 0
+  local idx=$1 label=${CL_LABELS[$1]}
+  cur_hide
+  (
+    local i=0 t0=$SECONDS up=$((CL_N - idx)) el extra
+    while :; do
+      el=$((SECONDS - t0)); extra=''
+      if [ "$el" -ge 1 ]; then extra="${GRY}${el}s${RST}"; fi
+      printf '\e[%dA\r\e[K  %s%s%s %-15s %s\e[%dB\r' "$up" "$CYN" "${SPIN_FR[$i]}" "$RST" "$label" "$extra" "$up"
+      i=$(( (i+1) % 10 )); sleep 0.1
+    done
+  ) &
+  SPIN_PID=$!
+}
+cl_end() { # idx rc
+  local idx=$1 rc=$2 label=${CL_LABELS[$1]} line det='' max_d
+  kill_spin
+  term_cols
+  max_d=$((TERM_COLS - 22))
+  if [ -n "$DETAIL" ] && [ "$max_d" -gt 4 ]; then
+    det=$(fit_plain "$DETAIL" "$max_d")
+  fi
+  if [ "$rc" -eq 0 ]; then line=$(printf '  %s✔%s %-15s %s' "$GRN" "$RST" "$label" "${det:+$GRY$det$RST}")
+  elif [ "$rc" -eq 2 ]; then line=$(printf '  %s–%s %-15s %s' "$GRY" "$RST" "$label" "${det:+$GRY$det$RST}")
+  else line=$(printf '  %s✘%s %-15s %s' "$RED" "$RST" "$label" "${det:+$GRY$det$RST}"); fi
+  if [ "$ANIM" = 1 ]; then cl_row "$idx" "$line"; cur_show; else printf '%s\n' "$line"; fi
+}
+run_step() { # idx fn : rc 0 ok, 2 skipped (fn returns 2), else abort
+  local idx=$1 rc; DETAIL=''; ERRMSG=''
+  cl_start "$idx"
+  "$2"; rc=$?
+  cl_end "$idx" "$rc"
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then echo; die "${ERRMSG:-step failed}"; fi
+  return 0
+}
+
+box() { # title lines... (rounded corners, dynamic width, vlen-safe truncation)
+  local w t=$1 l pad t_fit t_len d_len; shift
+  box_w; w=$BOXW
+  t_fit=$(fit_plain "$t" $((w - 6)))
+  t_len=${#t_fit}
+  d_len=$((w - t_len - 3)); [ "$d_len" -lt 1 ] && d_len=1
+  printf '  %s╭─ %s%s%s %s╮%s\n' "$GRY" "$RST$BOLD" "$t_fit" "$RST$GRY" "$(rep ─ "$d_len")" "$RST"
+  for l in "$@"; do
+    vlen "$l"
+    if [ "$VLEN" -gt $((w - 2)) ]; then
+      l=$(strip_ansi "$l")
+      l=$(fit_plain "$l" $((w - 2)))
+      VLEN=${#l}
+    fi
+    pad=$((w - 2 - VLEN)); [ "$pad" -lt 0 ] && pad=0
+    printf '  %s│%s %s%*s %s│%s\n' "$GRY" "$RST" "$l" "$pad" '' "$GRY" "$RST"
+  done
+  printf '  %s╰%s╯%s\n' "$GRY" "$(rep ─ "$w")" "$RST"
+}
+
+usage() {
+  cat <<USAGEEOF
+Rift offline installer ($VER_TAG · linux/$EXPECTED_ARCH)
+Usage: sudo bash $(basename "$0") [options]
+
+Options:
+  --per-unit         Keep per-unit services (rift@.service) instead of single-daemon on fresh installs
+  --rollback         Restore previous binary backup (rift.prev / rift.bak)
+  -h, --help         Show this help screen
+
+Environment:
+  RIFT_PANEL=0       Skip auto-enabling the web panel on fresh install
+  RIFT_PANEL_DOMAIN  Set up the web panel with HTTPS on this domain
+  RIFT_YES=1         Skip interactive prompts (non-interactive install)
+  RIFT_NO_ANIM=1     Disable animations and spinners
+  RIFT_FORCE_COLOR=1 Force ANSI color output even when not a TTY
+  NO_COLOR=1         Disable colored ANSI formatting
+USAGEEOF
+}
+
 ACTION="install"
 PER_UNIT=0
 for arg in "$@"; do
   case "$arg" in
     --rollback) ACTION="rollback" ;;
     --per-unit) PER_UNIT=1 ;;
-    -h|--help)
-      echo "Usage: sudo bash $0 [--per-unit | --rollback]"
-      exit 0
-      ;;
-    *)
-      echo "ERROR: Unknown option: $arg (use --per-unit or --rollback)." >&2
-      exit 1
-      ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "Unknown option: $arg (use --per-unit, --rollback, or --help)" ;;
   esac
 done
 
-if [ "$(uname -s)" != "Linux" ]; then
-  echo "ERROR: This installer is for Linux servers." >&2
-  exit 1
-fi
-
-if [ "$(id -u)" -ne 0 ]; then
-  echo "ERROR: Please run as root (sudo bash $0)." >&2
-  exit 1
-fi
-
-for cmd in awk base64 tar sha256sum mktemp; do
-  command -v "$cmd" >/dev/null 2>&1 || { echo "ERROR: Missing required tool: $cmd" >&2; exit 1; }
-done
-
-mkdir -p /usr/local/bin
+save_side() { # kharej|iran : the manager reads it so it never asks again
+  mkdir -p "$CONF"; touch "$CONF/.manager.conf"; chmod 600 "$CONF/.manager.conf"
+  sed -i '/^side=/d' "$CONF/.manager.conf"; echo "side=$1" >>"$CONF/.manager.conf"
+}
+tunnel_list() { local f b; for f in "$CONF"/*.yml; do [ -e "$f" ] || continue; b=${f##*/}; echo "${b%.yml}"; done; }
+is_hidden() { # pairing link, auto helpers and reverse companions: never counted or listed as tunnels
+  [ -e "$CONF/$1.link" ] || [ -e "$CONF/$1.autoext" ] || { [ "${1%-r}" != "$1" ] && [ -e "$CONF/${1%-r}.yml" ]; }
+}
 
 is_container_host() {
   [ -f /.dockerenv ] || [ -f /run/.containerenv ] || [ -f /proc/user_beancounters ] && return 0
@@ -231,13 +450,6 @@ DAEMONEOF
       sed -i "s|/usr/local/bin/rift-manager|$TARGET|g" "$uf"
     fi
   done
-
-  if command -v systemctl >/dev/null 2>&1; then
-    if ! systemctl daemon-reload; then
-      echo "ERROR: systemctl daemon-reload failed." >&2
-      exit 1
-    fi
-  fi
 }
 
 wait_for_daemon_sock() {
@@ -252,199 +464,369 @@ wait_for_daemon_sock() {
   return 1
 }
 
-adopt_orphaned_configs() {
-  if [ -f "$CONF/.daemon-enabled" ]; then
-    return 0
+# ---- rollback flow ----
+RB_SRC=""
+RB_RSRC=""
+RB_VER=""
+
+step_rb_locate() {
+  if [ "$(uname -s)" != "Linux" ]; then ERRMSG="This installer is for Linux servers."; return 1; fi
+  if [ "$(id -u)" -ne 0 ]; then ERRMSG="Please run as root (sudo bash $0 --rollback)."; return 1; fi
+  if [ -f "$PREV" ]; then
+    RB_SRC="$PREV"
+  elif [ -f "$BACKUP" ]; then
+    RB_SRC="$BACKUP"
+  else
+    ERRMSG="No backup found at $PREV or $BACKUP."
+    return 1
   fi
-  if ls "$CONF"/*.yml >/dev/null 2>&1; then
-    echo "Adopting and starting existing tunnel config(s) under riftd.service..."
-    if ! "$TARGET" start-all; then
-      echo "WARNING: some existing tunnel config(s) failed to start; run 'rift start-all' or check 'rift daemon status'." >&2
-    fi
+  if [ -f "$RPROBE_PREV" ]; then
+    RB_RSRC="$RPROBE_PREV"
+  elif [ -f "$RPROBE_BACKUP" ]; then
+    RB_RSRC="$RPROBE_BACKUP"
   fi
+  RB_VER="$("$RB_SRC" -version 2>/dev/null | awk '{print $2; exit}' || echo unknown)"
+  [ -n "$RB_VER" ] || RB_VER="unknown"
+  DETAIL="v${RB_VER#v} · $(basename "$RB_SRC")"
+  return 0
 }
 
-restart_services_note() {
-  local label="$1"
-  local is_install="${2:-0}"
-  if ! command -v systemctl >/dev/null 2>&1; then
-    echo "Done. Existing $CONF configs were preserved."
-    return 0
-  fi
-  if systemctl is-active --quiet rift-panel.service; then
-    echo "Restarting rift-panel.service (tunnels are unaffected)..."
-    systemctl restart rift-panel.service || echo "WARNING: could not restart rift-panel.service" >&2
-  fi
-  if systemctl is-active --quiet riftd.service; then
-    echo "Restarting riftd.service..."
-    systemctl restart riftd.service
-    if ! systemctl is-active --quiet riftd.service || ! wait_for_daemon_sock; then
-      echo "ERROR: riftd.service failed to become ready after restart." >&2
-      journalctl -u riftd.service -n 20 --no-pager >&2 || true
-      exit 1
-    fi
-    echo "riftd.service restarted."
-  elif systemctl list-units --type=service --state=running 'rift@*.service' --no-legend 2>/dev/null | grep -q 'rift@'; then
-    echo "NOTE: Per-unit tunnels (rift@*) are running. Restart them when ready (from panel or 'r' in TUI) to load $label."
-  elif [ "$is_install" = "1" ] && [ "$PER_UNIT" = "0" ]; then
-    echo "Enabling and starting riftd.service..."
-    if ! systemctl enable --now riftd.service; then
-      echo "ERROR: Failed to enable/start riftd.service." >&2
-      journalctl -u riftd.service -n 20 --no-pager >&2 || true
-      exit 1
-    fi
-    if ! systemctl is-active --quiet riftd.service || ! wait_for_daemon_sock; then
-      echo "ERROR: riftd.service did not create $SOCK in time." >&2
-      journalctl -u riftd.service -n 20 --no-pager >&2 || true
-      exit 1
-    fi
-    adopt_orphaned_configs
-    if [ ! -f "$CONF/.boost-off" ] && ! is_container_host; then
-      "$TARGET" boost auto >/dev/null 2>&1 || true
-    fi
-    if [ ! -f "$CONF/panel.conf" ] && [ "${RIFT_PANEL:-1}" != "0" ]; then
-      if [ -t 0 ] && [ -t 1 ] && [ "${RIFT_YES:-0}" != "1" ]; then
-        "$TARGET" panel on --http --setup || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
-      elif [ -t 1 ] && [ -r /dev/tty ] && [ "${RIFT_YES:-0}" != "1" ]; then
-        "$TARGET" panel on --http --setup </dev/tty || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
-      else
-        NONINTERACTIVE=1 "$TARGET" panel on --http --setup || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
-      fi
-    fi
-    echo "Rift $label installed and riftd.service is active. Run 'rift' to open the manager."
-  elif [ "$is_install" = "1" ]; then
-    if [ ! -f "$CONF/.boost-off" ] && ! is_container_host; then
-      "$TARGET" boost auto >/dev/null 2>&1 || true
-    fi
-    if [ ! -f "$CONF/panel.conf" ] && [ "${RIFT_PANEL:-1}" != "0" ]; then
-      if [ -t 0 ] && [ -t 1 ] && [ "${RIFT_YES:-0}" != "1" ]; then
-        "$TARGET" panel on --http --setup || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
-      elif [ -t 1 ] && [ -r /dev/tty ] && [ "${RIFT_YES:-0}" != "1" ]; then
-        "$TARGET" panel on --http --setup </dev/tty || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
-      else
-        NONINTERACTIVE=1 "$TARGET" panel on --http --setup || echo "WARNING: Web panel could not start (run 'rift panel on')." >&2
-      fi
-    fi
-    echo "Rift $label installed (per-unit mode; rift@.service ready). Run 'rift' to open the manager."
+step_rb_restore() {
+  mkdir -p /usr/local/bin
+  TMP_RIFT="$(mktemp /usr/local/bin/.rift-rb.XXXXXX)" || { ERRMSG="Could not create temp file in /usr/local/bin."; return 1; }
+  cp -pf "$RB_SRC" "$TMP_RIFT" || { ERRMSG="Failed to copy backup $RB_SRC."; return 1; }
+  chmod 0755 "$TMP_RIFT" || { ERRMSG="Failed to chmod restored rift."; return 1; }
+  mv -f "$TMP_RIFT" "$TARGET" || { ERRMSG="Failed to replace $TARGET."; return 1; }
+  TMP_RIFT=''
+  ln -sf "$TARGET" "$MGR"
+  if [ -n "$RB_RSRC" ]; then
+    TMP_RPROBE="$(mktemp /usr/local/bin/.rprobe-rb.XXXXXX)" || { ERRMSG="Could not create temp file for rprobe."; return 1; }
+    cp -pf "$RB_RSRC" "$TMP_RPROBE" || { ERRMSG="Failed to copy backup $RB_RSRC."; return 1; }
+    chmod 0755 "$TMP_RPROBE" || { ERRMSG="Failed to chmod restored rprobe."; return 1; }
+    mv -f "$TMP_RPROBE" "$RPROBE_TARGET" || { ERRMSG="Failed to replace $RPROBE_TARGET."; return 1; }
+    TMP_RPROBE=''
+    DETAIL="$TARGET + rprobe"
   else
-    echo "Done. Existing $CONF configs were preserved."
+    DETAIL="$TARGET"
   fi
+  return 0
+}
+
+step_rb_restart() {
+  if ! command -v systemctl >/dev/null 2>&1; then
+    DETAIL="no systemd (files restored)"
+    return 2
+  fi
+  if systemctl is-active --quiet rift-panel.service 2>/dev/null; then
+    systemctl restart rift-panel.service >/dev/null 2>&1 || WARNINGS+=("Could not restart rift-panel.service")
+  fi
+  if systemctl is-active --quiet riftd.service 2>/dev/null; then
+    if ! systemctl restart riftd.service >"$TMP/sys.err" 2>&1; then
+      ERRMSG="riftd.service failed to restart: $(head -n 3 "$TMP/sys.err" 2>/dev/null | tr '\n' ' ')"
+      return 1
+    fi
+    if ! systemctl is-active --quiet riftd.service || ! wait_for_daemon_sock; then
+      ERRMSG="riftd.service did not become ready after restart."
+      return 1
+    fi
+    DETAIL="riftd.service restarted"
+  elif systemctl list-units --type=service --state=running 'rift@*.service' --no-legend 2>/dev/null | grep -q 'rift@'; then
+    WARNINGS+=("Per-unit tunnels (rift@*) are running; restart them to load v${RB_VER#v}.")
+    DETAIL="per-unit active (restart when ready)"
+  else
+    DETAIL="no active rift service"
+    return 2
+  fi
+  return 0
 }
 
 if [ "$ACTION" = "rollback" ]; then
-  SRC=""
-  if [ -f "$PREV" ]; then
-    SRC="$PREV"
-  elif [ -f "$BACKUP" ]; then
-    SRC="$BACKUP"
-  else
-    echo "ERROR: No backup found at $PREV or $BACKUP." >&2
-    exit 1
-  fi
-  SRC_VER="$("$SRC" -version 2>/dev/null || echo unknown)"
-  echo "Rolling back rift to $SRC ($SRC_VER)..."
-  TMPBIN="$(mktemp /usr/local/bin/.rift-rb.XXXXXX)"
-  trap 'rm -f "$TMPBIN"' EXIT
-  cp -pf "$SRC" "$TMPBIN"
-  chmod 0755 "$TMPBIN"
-  mv -f "$TMPBIN" "$TARGET"
-  trap - EXIT
-  ln -sf "$TARGET" "$MGR"
-  echo -n "Restored version: "
-  "$TARGET" -version
-
-  RSRC=""
-  if [ -f "$RPROBE_PREV" ]; then
-    RSRC="$RPROBE_PREV"
-  elif [ -f "$RPROBE_BACKUP" ]; then
-    RSRC="$RPROBE_BACKUP"
-  fi
-  if [ -n "$RSRC" ]; then
-    TMPRP="$(mktemp /usr/local/bin/.rprobe-rb.XXXXXX)"
-    trap 'rm -f "$TMPRP"' EXIT
-    cp -pf "$RSRC" "$TMPRP"
-    chmod 0755 "$TMPRP"
-    mv -f "$TMPRP" "$RPROBE_TARGET"
-    trap - EXIT
-    echo "Restored rprobe from $RSRC"
-  fi
-  restart_services_note "$SRC_VER" 0
+  TMP="$(mktemp -d)"
+  page "Rollback" "linux/$EXPECTED_ARCH"
+  cl_init "Locate Backup" "Restore Files" "Restart Services"
+  run_step 0 step_rb_locate
+  run_step 1 step_rb_restore
+  run_step 2 step_rb_restart
+  echo
+  for _w in ${WARNINGS[@]+"${WARNINGS[@]}"}; do warn "$_w"; done
+  [ "${#WARNINGS[@]}" -gt 0 ] && echo
+  box "Rolled back to v${RB_VER#v}" \
+    "${GRY}command   ${RST} ${CYN}rift${RST}" \
+    "${GRY}binary    ${RST} $TARGET" \
+    "${GRY}restored  ${RST} $RB_SRC" \
+    "${GRY}config    ${RST} $CONF preserved"
+  echo
+  ok "Done."
   exit 0
 fi
 
-RAW_ARCH="$(uname -m)"
-case "$EXPECTED_ARCH:$RAW_ARCH" in
-  amd64:x86_64|amd64:amd64|arm64:aarch64|arm64:arm64) ;;
-  *)
-    echo "ERROR: This installer is for linux/$EXPECTED_ARCH (detected: $RAW_ARCH)." >&2
-    exit 1
-    ;;
-esac
+# ---- install / upgrade flow ----
+OLD=""
+RIFT_SRC=""
+RPROBE_SRC=""
+SCRIPT_PATH="$0"
 
-WORKDIR="$(mktemp -d)"
-trap 'rm -rf "$WORKDIR"' EXIT
+step_arch() {
+  local raw_arch cmd
+  if [ "$(uname -s)" != "Linux" ]; then ERRMSG="This installer is for Linux servers."; return 1; fi
+  if [ "$(id -u)" -ne 0 ]; then ERRMSG="Please run as root (sudo bash $SCRIPT_PATH)."; return 1; fi
+  for cmd in awk base64 tar sha256sum mktemp; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      ERRMSG="Missing required tool: $cmd"
+      return 1
+    fi
+  done
+  raw_arch="$(uname -m)"
+  case "$EXPECTED_ARCH:$raw_arch" in
+    amd64:x86_64|amd64:amd64|arm64:aarch64|arm64:arm64) ;;
+    *) ERRMSG="This installer is for linux/$EXPECTED_ARCH (detected: $raw_arch)."; return 1 ;;
+  esac
+  if [ -x "$TARGET" ]; then
+    OLD="$("$TARGET" -version 2>/dev/null | awk '{print $2; exit}' || true)"
+  fi
+  if [ -n "$OLD" ]; then
+    DETAIL="linux/$EXPECTED_ARCH · $VER_TAG (from v${OLD#v})"
+  else
+    DETAIL="linux/$EXPECTED_ARCH · $VER_TAG"
+  fi
+  return 0
+}
 
-echo "Extracting Rift $VERSION binaries (rift + rprobe)..."
-awk '/^__PAYLOAD_BELOW__$/{flag=1; next} flag' "$0" | base64 -d > "$WORKDIR/payload.tar.gz"
+step_payload() {
+  local actual_tar actual_rift actual_rprobe
+  if ! awk '/^__PAYLOAD_BELOW__$/{flag=1; next} flag' "$SCRIPT_PATH" | base64 -d >"$TMP/payload.tar.gz" 2>"$TMP/dec.err"; then
+    ERRMSG="Failed to decode embedded payload."
+    return 1
+  fi
+  actual_tar="$(sha256sum "$TMP/payload.tar.gz" | awk '{print $1}')"
+  if [ "$actual_tar" != "$EXPECTED_TAR_SHA256" ]; then
+    ERRMSG="Payload archive SHA-256 mismatch (expected $EXPECTED_TAR_SHA256, got $actual_tar)."
+    return 1
+  fi
+  if ! tar -xzf "$TMP/payload.tar.gz" -C "$TMP" 2>"$TMP/tar.err"; then
+    ERRMSG="Failed to extract embedded payload archive."
+    return 1
+  fi
+  RIFT_SRC="$TMP/rift-linux-$EXPECTED_ARCH"
+  RPROBE_SRC="$TMP/rift-rprobe-linux-$EXPECTED_ARCH"
+  actual_rift="$(sha256sum "$RIFT_SRC" | awk '{print $1}')"
+  if [ "$actual_rift" != "$EXPECTED_RIFT_SHA256" ]; then
+    ERRMSG="rift SHA-256 mismatch (expected $EXPECTED_RIFT_SHA256, got $actual_rift)."
+    return 1
+  fi
+  actual_rprobe="$(sha256sum "$RPROBE_SRC" | awk '{print $1}')"
+  if [ "$actual_rprobe" != "$EXPECTED_RPROBE_SHA256" ]; then
+    ERRMSG="rprobe SHA-256 mismatch (expected $EXPECTED_RPROBE_SHA256, got $actual_rprobe)."
+    return 1
+  fi
+  chmod 0755 "$RIFT_SRC" "$RPROBE_SRC"
+  DETAIL="SHA-256 verified · rift + rprobe"
+  return 0
+}
 
-ACTUAL_TAR_SHA256="$(sha256sum "$WORKDIR/payload.tar.gz" | awk '{print $1}')"
-if [ "$ACTUAL_TAR_SHA256" != "$EXPECTED_TAR_SHA256" ]; then
-  echo "ERROR: Payload archive SHA256 mismatch (expected $EXPECTED_TAR_SHA256, got $ACTUAL_TAR_SHA256)." >&2
-  exit 1
+step_install() {
+  mkdir -p /usr/local/bin || { ERRMSG="Could not create /usr/local/bin."; return 1; }
+  if [ -f "$TARGET" ]; then
+    cp -pf "$TARGET" "$BACKUP" || WARNINGS+=("Could not save backup copy at $BACKUP.")
+    if [ -n "$OLD" ] && [ "${OLD#v}" != "${VERSION#v}" ]; then
+      cp -pf "$TARGET" "$PREV" || WARNINGS+=("Could not save previous binary at $PREV.")
+    fi
+  fi
+  if [ -f "$RPROBE_TARGET" ]; then
+    cp -pf "$RPROBE_TARGET" "$RPROBE_BACKUP" 2>/dev/null || true
+    cp -pf "$RPROBE_TARGET" "$RPROBE_PREV" 2>/dev/null || true
+  fi
+  TMP_RIFT="$(mktemp /usr/local/bin/.rift-new.XXXXXX)" || { ERRMSG="Could not create staging file in /usr/local/bin."; return 1; }
+  TMP_RPROBE="$(mktemp /usr/local/bin/.rprobe-new.XXXXXX)" || { ERRMSG="Could not create staging file for rprobe."; return 1; }
+  cp -pf "$RIFT_SRC" "$TMP_RIFT" || { ERRMSG="Failed to stage rift binary."; return 1; }
+  cp -pf "$RPROBE_SRC" "$TMP_RPROBE" || { ERRMSG="Failed to stage rprobe binary."; return 1; }
+  chmod 0755 "$TMP_RIFT" "$TMP_RPROBE" || { ERRMSG="Failed to set executable permissions."; return 1; }
+  mv -f "$TMP_RIFT" "$TARGET" || { ERRMSG="Failed to install $TARGET."; return 1; }
+  TMP_RIFT=''
+  mv -f "$TMP_RPROBE" "$RPROBE_TARGET" || { ERRMSG="Failed to install $RPROBE_TARGET."; return 1; }
+  TMP_RPROBE=''
+  ln -sf "$TARGET" "$MGR"
+  if command -v setcap >/dev/null 2>&1; then
+    setcap -r "$TARGET" 2>/dev/null || true
+    setcap -r "$RPROBE_TARGET" 2>/dev/null || true
+  fi
+  DETAIL="$TARGET + rprobe"
+  return 0
+}
+
+step_systemd() {
+  write_units
+  if ! command -v systemctl >/dev/null 2>&1; then
+    DETAIL="units written (no systemd)"
+    return 2
+  fi
+  if ! systemctl daemon-reload >"$TMP/sys.err" 2>&1; then
+    ERRMSG="systemctl daemon-reload failed: $(head -n 3 "$TMP/sys.err" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if systemctl is-active --quiet rift-panel.service 2>/dev/null; then
+    systemctl restart rift-panel.service >/dev/null 2>&1 || WARNINGS+=("Could not restart rift-panel.service")
+  fi
+  if systemctl is-active --quiet riftd.service 2>/dev/null; then
+    if ! systemctl restart riftd.service >"$TMP/sys.err" 2>&1; then
+      ERRMSG="riftd.service failed to restart: $(head -n 3 "$TMP/sys.err" 2>/dev/null | tr '\n' ' ')"
+      return 1
+    fi
+    if ! systemctl is-active --quiet riftd.service || ! wait_for_daemon_sock; then
+      ERRMSG="riftd.service failed to become ready after restart."
+      return 1
+    fi
+    DETAIL="riftd.service restarted"
+  elif systemctl list-units --type=service --state=running 'rift@*.service' --no-legend 2>/dev/null | grep -q 'rift@'; then
+    WARNINGS+=("Per-unit tunnels (rift@*) are running; restart them when ready to load $VER_TAG.")
+    DETAIL="units updated (per-unit active)"
+  elif [ "$PER_UNIT" = "0" ]; then
+    if ! systemctl enable --now riftd.service >"$TMP/sys.err" 2>&1; then
+      ERRMSG="Failed to enable/start riftd.service: $(head -n 3 "$TMP/sys.err" 2>/dev/null | tr '\n' ' ')"
+      return 1
+    fi
+    if ! systemctl is-active --quiet riftd.service || ! wait_for_daemon_sock; then
+      ERRMSG="riftd.service did not create $SOCK in time."
+      return 1
+    fi
+    if [ ! -f "$CONF/.daemon-enabled" ] && ls "$CONF"/*.yml >/dev/null 2>&1; then
+      "$TARGET" start-all >/dev/null 2>&1 || WARNINGS+=("Some existing tunnel config(s) failed to start; run 'rift start-all'.")
+    fi
+    DETAIL="riftd.service enabled & active"
+  else
+    DETAIL="rift@.service ready (per-unit)"
+  fi
+  return 0
+}
+
+step_boost() {
+  local cc qdisc
+  if [ -f "$CONF/.boost-off" ]; then
+    DETAIL="opted out (boost --undo)"
+    return 2
+  fi
+  if is_container_host; then
+    DETAIL="skipped (container)"
+    return 2
+  fi
+  "$TARGET" boost auto >/dev/null 2>&1 || true
+  cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo "")
+  qdisc=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo "")
+  DETAIL="${cc:-bbr} · ${qdisc:-fq} · 64 MB buffers"
+  return 0
+}
+
+TMP="$(mktemp -d)"
+page "Offline Installer" "$VER_TAG · linux/$EXPECTED_ARCH"
+cl_init \
+  "Architecture" \
+  "Verify Payload" \
+  "Install Files" \
+  "Systemd Unit" \
+  "Kernel Boost"
+
+run_step 0 step_arch
+run_step 1 step_payload
+run_step 2 step_install
+run_step 3 step_systemd
+run_step 4 step_boost
+echo
+
+for _w in ${WARNINGS[@]+"${WARNINGS[@]}"}; do warn "$_w"; done
+[ "${#WARNINGS[@]}" -gt 0 ] && echo
+
+# ---- web panel (auto-enabled on fresh install over HTTP on a random port; set RIFT_PANEL=0 to opt out) ----
+if [ "${RIFT_FROM_MANAGER:-0}" != 1 ] && [ "${RIFT_PANEL:-1}" != 0 ] && [ ! -f "$CONF/panel.conf" ] && command -v systemctl >/dev/null 2>&1; then
+  panel_args=(on --http --setup)
+  [ -n "${RIFT_PANEL_DOMAIN:-}" ] && panel_args=(on --domain "$RIFT_PANEL_DOMAIN" --setup)
+  if [ -t 0 ] && [ -t 1 ] && [ "${RIFT_YES:-0}" != 1 ]; then
+    RIFT_INSTALL_HANDOFF=1 "$TARGET" panel "${panel_args[@]}" || warn "Web panel could not start (rift panel on)."
+  elif [ -t 1 ] && [ -r /dev/tty ] && [ "${RIFT_YES:-0}" != 1 ]; then
+    RIFT_INSTALL_HANDOFF=1 "$TARGET" panel "${panel_args[@]}" </dev/tty || warn "Web panel could not start (rift panel on)."
+  else
+    NONINTERACTIVE=1 "$TARGET" panel "${panel_args[@]}" || warn "Web panel could not start (rift panel on)."
+  fi
+  echo
 fi
 
-tar -xzf "$WORKDIR/payload.tar.gz" -C "$WORKDIR"
-RIFT_SRC="$WORKDIR/rift-linux-$EXPECTED_ARCH"
-RPROBE_SRC="$WORKDIR/rift-rprobe-linux-$EXPECTED_ARCH"
+# ---- summary card ----
+total=0; running=0; daemon_running=0; daemon_up_names=' '
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active -q riftd.service 2>/dev/null; then
+  daemon_running=1
+  while IFS= read -r _dn; do
+    [ -n "$_dn" ] && daemon_up_names="$daemon_up_names$_dn "
+  done < <("$TARGET" daemon status 2>/dev/null | awk '$2 == "active" { print $1 }')
+  if [ "$daemon_up_names" = " " ] && [ -f "$CONF/.daemon-enabled" ]; then
+    while IFS= read -r _dn; do
+      [ -n "$_dn" ] && daemon_up_names="$daemon_up_names$_dn "
+    done <"$CONF/.daemon-enabled"
+  fi
+fi
+while IFS= read -r n; do
+  [ -n "$n" ] || continue
+  is_hidden "$n" && continue
+  total=$((total+1))
+  if [ "$daemon_running" = 1 ]; then
+    case "$daemon_up_names" in *" $n "*) running=$((running+1)) ;; esac
+  elif command -v systemctl >/dev/null 2>&1 && systemctl is-active -q "rift@$n" 2>/dev/null; then
+    running=$((running+1))
+  fi
+done < <(tunnel_list)
 
-ACTUAL_RIFT_SHA256="$(sha256sum "$RIFT_SRC" | awk '{print $1}')"
-if [ "$ACTUAL_RIFT_SHA256" != "$EXPECTED_RIFT_SHA256" ]; then
-  echo "ERROR: rift SHA256 mismatch (expected $EXPECTED_RIFT_SHA256, got $ACTUAL_RIFT_SHA256)." >&2
-  exit 1
+prev=''; [ -x "$PREV" ] && prev=$("$PREV" -version 2>/dev/null | awk '{print $2; exit}')
+if [ -n "$OLD" ] && [ "${OLD#v}" = "${VERSION#v}" ]; then
+  title="Reinstalled $VER_TAG"
+elif [ -n "$OLD" ]; then
+  title="Updated v${OLD#v} -> $VER_TAG"
+else
+  title="Installed $VER_TAG"
 fi
 
-ACTUAL_RPROBE_SHA256="$(sha256sum "$RPROBE_SRC" | awk '{print $1}')"
-if [ "$ACTUAL_RPROBE_SHA256" != "$EXPECTED_RPROBE_SHA256" ]; then
-  echo "ERROR: rprobe SHA256 mismatch (expected $EXPECTED_RPROBE_SHA256, got $ACTUAL_RPROBE_SHA256)." >&2
-  exit 1
-fi
+mode_label="per-unit"
+[ "$daemon_running" = 1 ] && mode_label="single-daemon (riftd.service)"
+bin_label="$TARGET"
+[ -x "$RPROBE_TARGET" ] && bin_label="$TARGET (+ rprobe)"
+box "$title" \
+  "${GRY}command   ${RST} ${CYN}rift${RST}" \
+  "${GRY}binary    ${RST} $bin_label" \
+  "${GRY}engine    ${RST} $mode_label" \
+  "${GRY}config    ${RST} $CONF · $total tunnel$([ "$total" = 1 ] || echo s) ($running running)" \
+  "${GRY}rollback  ${RST} ${prev:-none}${prev:+ ${GRY}(sudo bash $(basename "$0") --rollback)${RST}}"
+echo
 
-chmod 0755 "$RIFT_SRC" "$RPROBE_SRC"
-
-if [ -f "$TARGET" ]; then
-  cp -pf "$TARGET" "$BACKUP"
-  CUR_VER="$("$TARGET" -version 2>/dev/null | awk '{print $2; exit}' || true)"
-  if [ -n "$CUR_VER" ] && [ "$CUR_VER" != "$VERSION" ]; then
-    cp -pf "$TARGET" "$PREV"
-    echo "Saved previous rift ($CUR_VER) to $PREV (use --rollback to restore)"
+# ---- optional interactive first-run wizard ----
+if [ "${RIFT_FROM_MANAGER:-0}" != 1 ] && [ "${RIFT_YES:-0}" != 1 ] && [ -t 0 ] && [ -t 1 ]; then
+  has_link=0; for f in "$CONF"/*.link; do [ -e "$f" ] && has_link=1 && break; done
+  if [ "$total" -eq 0 ] && [ "$has_link" = 0 ]; then
+    printf '  %s Exit server (Kharej)  %swhere the service runs; set it up first%s\n' "$(key_label 1)" "$GRY" "$RST"
+    printf '  %s Entry server (Iran)   %swhere users connect; needs the exit server pairing token%s\n' "$(key_label 2)" "$GRY" "$RST"
+    printf '  %s Later                 %srun rift when ready%s\n' "$(key_label 3)" "$GRY" "$RST"
+    echo
+    while :; do
+      printf '  %s?%s This server is %s[1/2/3, Enter = 3]%s ' "$CYN" "$RST" "$GRY" "$RST"
+      IFS= read -rsn1 side || { echo; side=3; }
+      while IFS= read -rs -t 0.2 -n 1 _; do :; done
+      echo "$side"
+      case "$side" in
+        1) save_side kharej; echo
+           "$TARGET" pair-token || warn "No pairing token yet. Later: rift, then t"
+           cleanup; exec "$TARGET" ;;
+        2) save_side iran
+           RIFT_INSTALL_HANDOFF=1 "$TARGET" add-kharej || true
+           cleanup; exec "$TARGET" ;;
+        3|''|q|Q) break ;;
+        *) warn "Please press 1, 2 or 3." ;;
+      esac
+    done
+  else
+    printf '  %s?%s Open rift now? %s[Y/n]%s ' "$CYN" "$RST" "$GRY" "$RST"
+    IFS= read -rsn1 a || a=y
+    echo
+    case "$a" in n|N) ;; *) cleanup; exec "$TARGET" ;; esac
   fi
 fi
 
-if [ -f "$RPROBE_TARGET" ]; then
-  cp -pf "$RPROBE_TARGET" "$RPROBE_BACKUP"
-  cp -pf "$RPROBE_TARGET" "$RPROBE_PREV"
-fi
-
-TMP_RIFT="$(mktemp /usr/local/bin/.rift-new.XXXXXX)"
-TMP_RPROBE="$(mktemp /usr/local/bin/.rprobe-new.XXXXXX)"
-cp -pf "$RIFT_SRC" "$TMP_RIFT"
-cp -pf "$RPROBE_SRC" "$TMP_RPROBE"
-chmod 0755 "$TMP_RIFT" "$TMP_RPROBE"
-mv -f "$TMP_RIFT" "$TARGET"
-mv -f "$TMP_RPROBE" "$RPROBE_TARGET"
-ln -sf "$TARGET" "$MGR"
-
-if command -v setcap >/dev/null 2>&1; then
-  setcap -r "$TARGET" 2>/dev/null || true
-  setcap -r "$RPROBE_TARGET" 2>/dev/null || true
-fi
-
-write_units
-
-echo -n "Installed version: "
-"$TARGET" -version
-restart_services_note "$VERSION" 1
-
+ok "Done. Run ${BOLD}rift${RST} to manage tunnels."
 exit 0
 __PAYLOAD_BELOW__
 HEADEREOF

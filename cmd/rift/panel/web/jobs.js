@@ -81,7 +81,7 @@ const rowKind=l=>/ reverse$/.test(l)?'reverse':/via CDN| · chrome\+ech/.test(l)
 const joinable=l=>rowKind(l)!=='direct'?!SOLO.has(l.split(' ')[0]):(/^[a-z0-9]+$/.test(l)&&!SOLO.has(l))||l==='udp hop';
 const side=l=>rowKind(l)==='reverse'?'r':'d';
 const canBond=(ls,mix)=>ls.every(joinable)&&(new Set(ls.map(side)).size<2||mix&&ls.every(l=>side(l)==='d'||REVCAP.has(l.split(' ')[0])));
-export const useCarrier=(n,ls)=>act('tunnels/'+enc(n)+'/use',{body:{labels:ls},title:ls.length>1?'Bond '+ls.join(' + ')+'?':'Switch '+n+' to '+ls[0]+'?',confirm:n+' restarts on the new carrier'+(ls.length>1?'s':'')+', so open connections drop for a few seconds.',ok:ls.length>1?'Bond them':'Switch'});
+export const useCarrier=(n,ls)=>act('links/'+enc(n)+'/use',{body:{labels:ls},title:ls.length>1?'Bond '+ls.join(' + ')+'?':'Switch '+n+' to '+ls[0]+'?',confirm:n+' restarts on the new carrier'+(ls.length>1?'s':'')+', so open connections drop for a few seconds.',ok:ls.length>1?'Bond them':'Switch'});
 function carrierView(b,j){
   const cnt=h('div.big.n'),sub=h('span.mut'),strip2=h('div.pst'),win=h('div.win',{hidden:true}),box=h('div.cb'),fs=h('summary'),fl=h('div.cb'),fails=h('details.mo',{hidden:true},fs,fl),bar2=h('div.pickb',{hidden:true}),els=new Map();
   b.append(h('div.cth',null,cnt,sub),strip2,win,box,bar2,fails);let made=false;const sel=new Set();
@@ -99,7 +99,7 @@ function carrierView(b,j){
   function answer(p,good,nm,pair){const use=pair?ls=>{closeJobs();newTunnel({via:p.kh,use:ls})}:ls=>useCarrier(nm,ls),[l,r]=good[0],t=tun(nm),mix=pair||!!(t&&t.paired),start=pair?[l]:[...p.picks].filter(x=>good.some(g=>g[0]===x));start.forEach(x=>sel.add(x));
     const inUse=x=>!pair&&p.picks.has(x),same=()=>!pair&&sel.size===start.length&&start.every(x=>sel.has(x));
     const mates=good.reduce((m,[q,x])=>m.length<3&&x.down>=r.down*.5&&canBond([...m,q],mix)?[...m,q]:m,[]);
-    win.hidden=false;win.replaceChildren(h('div',null,h('span.mut',null,'Fastest on this route'),h('div.big',null,l,h('span.u.n',null,r.down.toFixed(1)+' MB/s'))),h('div.wb',null,inUse(l)?pillOf('up','In use'):btn(pair?'Make a tunnel on it':'Use '+l,'pri',()=>use([l])),mates.length>1&&btn('Tick the best '+mates.length,'',()=>{sel.clear();mates.forEach(x=>sel.add(x));paint()})));
+    win.hidden=false;const isCreate=j.kind==='create';win.replaceChildren(h('div',null,h('span.mut',null,isCreate?'Fastest carrier active on your ports · tick another or multiple below to switch/bond':'Fastest on this route'),h('div.big',null,l,h('span.u.n',null,r.down.toFixed(1)+' MB/s'))),h('div.wb',null,isCreate&&tun(nm)?btn('Open '+nm,'pri',()=>{closeJobs();go('tunnels/'+nm)},'arrow'):null,inUse(l)?pillOf('up','In use'):btn(pair?'Make a tunnel on it':'Use '+l,isCreate?'':'pri',()=>use([l])),mates.length>1&&btn('Tick the best '+mates.length,'',()=>{sel.clear();mates.forEach(x=>sel.add(x));paint()})));
     const say=h('span.mut'),goB=btn('Switch','pri',()=>use([...sel]));bar2.hidden=false;bar2.replaceChildren(say,goB);
     const paint=()=>{let blocked=0;good.forEach(([x])=>{const e=els.get(x),off=sel.size&&!sel.has(x)&&!canBond([...sel,x],mix);if(off)blocked++;e.classList.toggle('offr',!!off);e.classList.toggle('sel',sel.has(x));e.cb.setAttribute('aria-checked',sel.has(x));e.cb.disabled=!!off});
       goB.disabled=!sel.size||same();goB.lastChild.textContent=pair?'Make the tunnel':sel.size>1?'Bond these '+sel.size:'Switch';
@@ -141,7 +141,7 @@ function jobBody(j){
   const el=h('div',null,h('div.jh',null,pl,inf),bar,bd,end,f1);el.up=up;up();if(!S.job[j.id])jobDetail(j.id).then(()=>{if(el.isConnected||el.up)up()});return el;
 }
 let openD=null;const closeJobs=()=>{if(openD)openD.close()};
-const again=j=>{const n=jobTunnel(j);if(!n&&j.kind!=='backup')return null;return{speedtest:()=>runSpeed(n),retest:()=>{const q=(S.job[j.id]&&parse(S.job[j.id]).preset)||'';return q==='custom'?askTest(n):runTest(n,q?{test:q}:{})},tune:()=>runTune(n),diagnose:()=>act('tunnels/'+enc(n)+'/diagnose'),actest:()=>act('tunnels/'+enc(n)+'/ac-test'),backup:()=>act('backups')}[j.kind]||null};
+const again=j=>{const n=jobTunnel(j);if(!n&&j.kind!=='backup')return null;return{speedtest:()=>runSpeed(n),retest:()=>{const q=(S.job[j.id]&&parse(S.job[j.id]).preset)||'';return q==='custom'?askTest(n):runTest(n,q?{test:q}:{})},tune:()=>runTune(n),diagnose:()=>act('links/'+enc(n)+'/diagnose'),actest:()=>act('links/'+enc(n)+'/ac-test'),backup:()=>act('backups')}[j.kind]||null};
 const ctl=(j,cmd,label)=>act('jobs/'+j.id+'/ctl',{body:{cmd,label}});
 function foot(j,close){
   const a=h('div.fx');let k='';
@@ -163,9 +163,9 @@ const SIZES=[[10,'10 MB'],[25,'25 MB'],[50,'50 MB'],[100,'100 MB'],[500,'500 MB'
 export const sizePick=()=>tip(h('div.szp',null,pickOne(SIZES.map(([a,b])=>[String(a),b]),String(mbNow),v=>{mbNow=+v;try{localStorage.setItem('speed-mb',v)}catch(e){}},'How much to send each way')),()=>tb('Each way',mbNow+' MB',[],'More data gives a steadier number on a fast link.'));
 export const sizeNow=()=>mbNow;
 const watch=(n,k)=>{const j=running().find(x=>jobTunnel(x)===n&&x.kind===k);if(j)openJob(j.id);return !!j};
-export const runSpeed=(n,quiet)=>watch(n,'speedtest')?null:act('tunnels/'+enc(n)+'/speedtest',{body:{mb:mbNow},quiet});
-export const runTune=async n=>{if(!watch(n,'tune')&&await ask('Auto tune '+n+'?',{text:'It restarts '+n+' for every value it tries, 10 to 30 times in 5 to 10 minutes.',ok:'Start'}))act('tunnels/'+enc(n)+'/tune')};
-export const runTest=(n,body)=>watch(n,'retest')?null:act('tunnels/'+enc(n)+'/retest',{body:{...body,pick:'best'}});
+export const runSpeed=(n,quiet)=>watch(n,'speedtest')?null:act('links/'+enc(n)+'/speedtest',{body:{mb:mbNow},quiet});
+export const runTune=async n=>{if(!watch(n,'tune')&&await ask('Auto tune '+n+'?',{text:'It restarts '+n+' for every value it tries, 10 to 30 times in 5 to 10 minutes.',ok:'Start'}))act('links/'+enc(n)+'/tune')};
+export const runTest=(n,body)=>watch(n,'retest')?null:act('links/'+enc(n)+'/retest',{body:{...body,pick:'best'}});
 export function askTest(n){const p=testPick(),err=h('p.err',{role:'alert'});const d=dlg('w',h('h2',null,'Test the carriers of '+n),h('p.mut.p6',null,'The fastest one is used when the test ends. Then you can switch or bond them.'),p,err,fx(btn(tr('cancel'),'',()=>d.close()),btn('Start the test','pri',()=>{if(err.textContent=p.wrong())return;d.close();return runTest(n,p.value())})))}
 export function tool(o){
   const l=h('b',null,o.label),s=h('span.n'),ic=h('span.ti2',null,ico(o.icon)),b=h('button.tool',{type:'button',disabled:!!o.off,onclick:()=>{const j=o.kind&&running().find(x=>jobTunnel(x)===o.t&&x.kind===o.kind);j?openJob(j.id):o.run()}},ic,h('span.tx',null,l,s));let on=null;

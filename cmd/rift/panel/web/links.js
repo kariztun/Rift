@@ -8,7 +8,7 @@ import {carLabel} from './carriers.js';
 import {go,redraw} from './app.js';
 import {t as tr,normConfirm} from './i18n.js';
 
-const P=n=>'tunnels/'+enc(n);
+const P=n=>'links/'+enc(n);
 export const pill=t=>{const [c,w]=statusOf(t);return pillOf(c,w)};
 export const carName=t=>(t.carrier||'–').replace(/\+/g,' + ')+(t.reverse?', '+tr('reverseLabel'):'');
 const legs=t=>(t.carrier||'').split('+').length;
@@ -106,7 +106,7 @@ export async function removeT(t){
 const diagnose=t=>act(P(t.name)+'/diagnose');
 const allowPorts=t=>act(P(t.name)+'/allow-ports').then(r=>{if(r){toast(r.note||'Allowed on the exit server');loadOverview()}});
 const toolOp=(t,op,title,confirm,body)=>act(P(t.name)+'/tool',{body:{op,...body},title,confirm,ok:'Start'});
-const REV=[['tls','tls','The usual choice'],['tcp','tcp','Plain TCP, fastest'],['wss','wss','WebSocket over TLS'],['ws','ws','WebSocket'],['h2','h2','HTTP/2 over TLS'],['h2c','h2c','HTTP/2 without TLS'],['grpc','grpc','gRPC'],['xhttp','xhttp','SplitHTTP H2/TLS'],['vision','vision','REALITY TLS 1.3 + cover'],['stealth','stealth','ChaCha20 full-stream'],['sudoku','sudoku','Key-derived ASCII codec'],['chameleon','chameleon','3-cover rotator']];
+const REV=[['tls','tls','The usual choice'],['tcp','tcp','Plain TCP, fastest'],['wss','wss','WebSocket over TLS'],['ws','ws','WebSocket'],['h2','h2','HTTP/2 over TLS'],['h2c','h2c','HTTP/2 without TLS'],['grpc','grpc','gRPC'],['xhttp','xhttp','Xray XHTTP packet-up + xmux'],['vision','vision','XTLS REALITY X25519 + Vision'],['stealth','stealth','ChaCha20 full-stream'],['sudoku','sudoku','Key-derived ASCII codec'],['chameleon','chameleon','3-cover rotator']];
 const addRev=t=>act(P(t.name)+'/tool',{title:'Add a reverse leg to '+t.name,fields:[{k:'carrier',label:'Carrier of the new leg',cards:REV.filter(c=>!(t.carrier||'').split('+').includes(c[0]+'-rev'))}],body:{op:'addrev'},confirm:'The exit server connects back to this server for this leg, on a random free port. Both restart, so open connections drop for a few seconds.',ok:'Add the leg'});
 const SHAPES=/^(ptcp|spray|gre-tcp|ipip-tcp)/;
 
@@ -417,7 +417,31 @@ export function tunnelsPage(a,b){
       chosen?part('di-'+chosen.name,[tkey(chosen),slow,S.busy[chosen.name]],()=>deckInspector(chosen)):h('section.glass.tdeck-insp',null,h('p.mut.hollow',null,tr('noMatchFilter'))))];
 }
 
-export const empty=()=>h('section.card.hero0',null,h('div.route0',{'aria-hidden':'true'},h('i'),h('span'),h('i')),h('h2',null,tr('noTunnelsTitle')),h('p.mut',null,tr('noTunnelsSub')),h('div.wb',null,btn(tr('newTunnel'),'pri',()=>newTunnel(),'plus')),h('ol.pstep',null,[['Add the exit server','Its token is on its own screen: run '+S.me.cli+' there and press t'],['Choose the ports','The ones your users connect to'],['Let it test','The fastest way through is found and used']].map(([x,y])=>h('li',null,h('div',null,h('b',null,x),h('p.mut',null,y))))));
+export const empty=()=>{
+  const kh=S.ov&&S.ov.host&&S.ov.host.role==='kharej';
+  if(kh){
+    return h('section.card.hero0',null,
+      h('div.route0',{'aria-hidden':'true'},h('i'),h('span'),h('i')),
+      h('h2',null,tr('exitEmptyTitle')),
+      h('p.mut',null,tr('exitEmptySub')),
+      h('div.wb',null,btn(tr('openPairingToken'),'pri',()=>go('servers'),'key')),
+      h('ol.pstep',null,[
+        [tr('exitStep1Title'),tr('exitStep1Desc')],
+        [tr('exitStep2Title'),tr('exitStep2Desc')],
+        [tr('exitStep3Title'),tr('exitStep3Desc')],
+      ].map(([x,y])=>h('li',null,h('div',null,h('b',null,x),h('p.mut',null,y))))));
+  }
+  return h('section.card.hero0',null,
+    h('div.route0',{'aria-hidden':'true'},h('i'),h('span'),h('i')),
+    h('h2',null,tr('noTunnelsTitle')),
+    h('p.mut',null,tr('noTunnelsSub')),
+    h('div.wb',null,btn(tr('newTunnel'),'pri',()=>newTunnel(),'plus')),
+    h('ol.pstep',null,[
+      [tr('entryStep1Title'),tr('entryStep1Desc')],
+      [tr('entryStep2Title'),tr('entryStep2Desc')],
+      [tr('entryStep3Title'),tr('entryStep3Desc')],
+    ].map(([x,y])=>h('li',null,h('div',null,h('b',null,x),h('p.mut',null,y))))));
+};
 
 /* ================= single tunnel detail & settings ================= */
 function thead(t,tab){

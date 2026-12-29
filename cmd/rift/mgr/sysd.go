@@ -527,7 +527,7 @@ func BinVersion() string {
 // BinVerOK mirrors bin_ver_ok "X.Y.Z": 1 when the installed binary is new enough
 // ("" binary = not installed = not ok).
 func BinVerOK(want string) bool {
-	return verCompare(BinVersion(), want) >= 0
+	return verGE(BinVersion(), want)
 }
 
 // verCompare compares dotted numeric versions; a = 0, a > b = 1, else -1.

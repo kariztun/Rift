@@ -839,6 +839,28 @@ var kharejCarriers = map[string]bool{"auto": true, "wss": true, "grpc": true, "t
 	"reverse-h2": true, "reverse-h2c": true, "reverse-udp": true,
 	"reverse-stealth": true, "reverse-sudoku": true, "reverse-xhttp": true, "reverse-vision": true, "reverse-chameleon": true}
 
+func (s *Server) apiCheckPorts(c *call) {
+	var in struct{ Map string }
+	if c.json(&in) != nil {
+		c.fail(http.StatusBadRequest, "bad request")
+		return
+	}
+	in.Map = strings.ReplaceAll(strings.TrimSpace(in.Map), " ", "")
+	if in.Map == "" || strings.ContainsAny(in.Map, "\n\t") {
+		c.fail(http.StatusBadRequest, "Give the ports to check.")
+		return
+	}
+	checks := s.be.CheckPorts(in.Map, s.conf().Port)
+	ok := len(checks) > 0
+	for _, pc := range checks {
+		if !pc.Free {
+			ok = false
+			break
+		}
+	}
+	c.ok(map[string]any{"ok": ok, "ports": checks})
+}
+
 func (s *Server) apiNew(c *call) {
 	var in struct {
 		Where, Token, Map, Name, Via, Carrier, Test, Pick, Domain string
@@ -854,6 +876,22 @@ func (s *Server) apiNew(c *call) {
 	if in.Map == "" || strings.ContainsAny(in.Map, "\n\t") {
 		c.fail(http.StatusBadRequest, "Give the ports, for example 39901:18999,8443:443 (public port here : port on the exit server).")
 		return
+	}
+	if checks := s.be.CheckPorts(in.Map, s.conf().Port); len(checks) > 0 {
+		var busy []string
+		for _, pc := range checks {
+			if !pc.Free {
+				if pc.Local > 0 {
+					busy = append(busy, fmt.Sprintf("Port %d/%s is busy: %s", pc.Local, pc.Proto, pc.Reason))
+				} else {
+					busy = append(busy, fmt.Sprintf("%s: %s", pc.Spec, pc.Reason))
+				}
+			}
+		}
+		if len(busy) > 0 {
+			c.fail(http.StatusConflict, strings.Join(busy, "; "))
+			return
+		}
 	}
 	if in.Name != "" && !nameRe.MatchString(in.Name) {
 		c.fail(http.StatusBadRequest, "Name: letters, digits, - and _, up to 32.")

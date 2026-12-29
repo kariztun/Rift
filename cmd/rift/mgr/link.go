@@ -30,6 +30,18 @@ func init() {
 // ServerSide is this server's role for the panel: "kharej", "iran", "mixed" or "" (not set and no tunnels).
 func ServerSide() string { return serverSide() }
 
+// SetServerSide persists this server's role ("iran", "kharej", or "" to clear) in .manager.conf.
+func SetServerSide(side string) error {
+	switch side {
+	case "iran", "kharej":
+		return ConfSet("side", side)
+	case "":
+		return confUnset("side")
+	default:
+		return fmt.Errorf("invalid server role %q", side)
+	}
+}
+
 // PublicIPCached is this server's public address, looked up once in the background ("" until it is known).
 func PublicIPCached() string { return cachedPublicIP() }
 
@@ -103,6 +115,9 @@ func PairingToken() (string, error) {
 	}
 	if err := writeFile0600(filepath.Join(P.Conf, name+".link"), "kharej\n"); err != nil {
 		return "", err
+	}
+	if ConfGet("side", "") == "" {
+		_ = ConfSet("side", "kharej")
 	}
 	return r.Token, nil
 }
@@ -337,6 +352,9 @@ func AddKharej(tok, test string) (string, error) {
 	_ = Systemctl("restart", Unit(name))
 	if old != "" {
 		deleteQuiet(old)
+	}
+	if ConfGet("side", "") == "" {
+		_ = ConfSet("side", "iran")
 	}
 	return name, waitPaired(name, 45*time.Second)
 }

@@ -1,5 +1,5 @@
 // Servers: uniform 4-column glowing fleet boxes, clickable 24h telemetry dock, host switches, backups, and exit pairing.
-import {h,sv,ico,btn,ib,toggle,card,small,head,kv,row,pillOf,part,live,tip,tb,menu,info,ask,toast,rate,bytes,dur,when,sum,onLeave} from './ui.js';
+import {h,sv,ico,btn,ib,seg,toggle,card,small,head,kv,row,pillOf,part,live,tip,tb,menu,info,ask,toast,rate,bytes,dur,when,sum,onLeave} from './ui.js';
 import {S,api,act,get,enc,tunnels,isUp,colOf,cityOf,hereName,reconnecting,newer,latest,behind,may,loadOverview,loadHosts,toastErr} from './store.js';
 import {askTest,download,tokenBox} from './jobs.js';
 import {unit} from './live.js';
@@ -50,9 +50,18 @@ const engine=on=>srvTool(on?'daemon-on':'daemon-off',on?'Run every tunnel in one
 
 function switchesDock(){
   const o=S.ov.host,kh=o.role==='kharej';
+  const curRole=kh?'kharej':'iran';
+  const roleDesc=o.role_auto?tr('roleAutoDetected'):tr('serverRoleDesc');
   return h('section.glass.dock-card',null,
     h('div.c-head',null,h('span.c-title',null,tr('serverSwitches'))),
     h('div.sw-list',null,
+      h('div.sw-row',null,
+        h('div.sw-meta',null,h('b',null,tr('serverRoleTitle')),h('span',null,roleDesc)),
+        seg([['iran',tr('fleetEntry')],['kharej',tr('fleetExit')]],curRole,async v=>{
+          if(v===o.role)return;
+          const r=await act('settings/role',{method:'PUT',body:{role:v}});
+          if(r){toast(v==='kharej'?tr('roleSetExit'):tr('roleSetEntry'));await loadOverview();redraw(true)}
+        },tr('serverRoleTitle'))),
       o.daemon_stale&&h('div.sw-row',null,
         h('div.sw-meta',null,h('b',null,tr('restartEngineTitle')),h('span',null,tr('restartEngineDesc'))),
         btn(tr('restart'),'pri btn-sm',()=>srvTool('daemon-restart','Restart the engine?','All tunnels load the new version. Open connections drop for a few seconds.','Restart'))),
@@ -108,7 +117,7 @@ async function keyRotate(k,t){
   if(r.warning)toastErr(r.warning);if(r.token&&!r.local)info('New token for '+t.name,tokenBox(r.token));
 }
 const kDelete=(k,t)=>act(K(k)+'/delete',{full:true,danger:true,title:'Delete '+t.name+' on '+city(k)+'?',ok:'Delete',confirm:'The tunnel, its key and its settings are deleted on the exit server.',fields:[{k:'confirm',label:'Type '+t.name+' to confirm'}],body:{name:t.name}}).then(r=>{if(r){toast(t.name+' is deleted on '+city(k));loadOverview()}return r});
-const kUnit=(k,t,a)=>act(K(k)+'/tunnel',{body:{name:t.name,action:a},confirm:a==='stop'?'Its users lose their connections until you start it again.':null,title:'Stop '+t.name+' on '+city(k)+'?',danger:a==='stop',ok:'Stop it'}).then(r=>{if(r){toast(t.name+(a==='stop'?' stopped':a==='start'?' started':' restarted')+' on '+city(k));loadOverview()}});
+const kUnit=(k,t,a)=>act(K(k)+'/unit',{body:{name:t.name,action:a},confirm:a==='stop'?'Its users lose their connections until you start it again.':null,title:'Stop '+t.name+' on '+city(k)+'?',danger:a==='stop',ok:'Stop it'}).then(r=>{if(r){toast(t.name+(a==='stop'?' stopped':a==='start'?' started':' restarted')+' on '+city(k));loadOverview()}});
 const fold=(t,x)=>h('details.mo',null,h('summary',null,t),h('div.log',null,x));
 async function kStatus(k){
   const r=await api(K(k)+'/status').catch(()=>null);if(!r||!r.ok)return toastErr((r&&r.j.error)||'Could not read the state of '+city(k)+'.');
@@ -131,7 +140,7 @@ async function kAudit(k){
 const removeK=k=>act(K(k)+'/remove',{full:true,danger:true,ok:'Remove',title:'Remove '+city(k)+'?',confirm:'The pairing with '+k.host+' is deleted. Your tunnels to it keep running; add it again with its pairing token.'}).then(r=>r&&setTimeout(loadOverview,1500));
 const kEngine=k=>{const on=k.res.engine_mode!=='single';return act(K(k)+'/daemon',{body:{mode:on?'single':'per-unit'},title:(on?'Run every tunnel on ':'Separate the tunnels on ')+city(k)+(on?' in one process?':'?'),ok:'Switch',confirm:'Open connections drop for a few seconds.'}).then(r=>r&&toast(r.note||'The switch has started'))};
 const kMenu=(b,k)=>menu(b,[k.online&&may(k,'manage')&&['list','What happened there',()=>kAudit(k)],k.online&&may(k,'manage')&&['server','Version and services',()=>kStatus(k)],k.online&&may(k,'manage')&&['key','New pairing key',()=>act(K(k)+'/pair-rotate',{title:'New pairing key for '+city(k)+'?',ok:'Make a new key',confirm:'The old one keeps working for 5 minutes.'}).then(r=>r&&toast('The pairing key is changed'))],k.online&&may(k,'full')&&k.res&&k.res.engine_mode&&['stack',k.res.engine_mode==='single'?'Give each tunnel its own service':'Run all tunnels in one process',()=>kEngine(k)],k.online&&may(k,'create')&&S.ov.host.role!=='kharej'&&['plus','New tunnel here',()=>newTunnel({via:k.host})],k.link&&null,k.link&&['trash','Remove this server',()=>removeK(k),1]].filter(x=>x!==false&&x!==undefined&&x!==''));
-const allOn=k=>{const L=(cur(k).tunnels||[]).filter(t=>t.state==='active');return ask('Restart every tunnel on '+city(k)+'?',{text:'Open connections drop for a few seconds.',ok:'Restart'}).then(async v=>{if(!v)return;let bad=0;for(const t of L){const r=await api(K(k)+'/tunnel',{method:'POST',body:{name:t.name,action:'restart'}}).catch(()=>null);if(!r||!r.ok)bad++}bad?toastErr(bad+' of '+L.length+' did not restart.'):toast(L.length+' tunnels restarted on '+city(k));loadOverview()})};
+const allOn=k=>{const L=(cur(k).tunnels||[]).filter(t=>t.state==='active');return ask('Restart every tunnel on '+city(k)+'?',{text:'Open connections drop for a few seconds.',ok:'Restart'}).then(async v=>{if(!v)return;let bad=0;for(const t of L){const r=await api(K(k)+'/unit',{method:'POST',body:{name:t.name,action:'restart'}}).catch(()=>null);if(!r||!r.ok)bad++}bad?toastErr(bad+' of '+L.length+' did not restart.'):toast(L.length+' tunnels restarted on '+city(k));loadOverview()})};
 
 /* ---- SVG radial resource ring ---- */
 function radialRing(pct,label,sub,color){
@@ -152,8 +161,8 @@ function hereBox(selected,onPick){
   const cpu=cpuOf(o),mem=o.mem_pct||0,dsk=o.disk_pct||0;
   const memSub=o.mem_mb?`${(o.mem_mb*mem/102400).toFixed(1)}G`:'';
   const cpuSub=o.cpus?`${o.cpus}c`:'';
-  const roleTag=o.role==='kharej'?tr('fleetExit'):o.role==='mixed'?tr('fleetMixed'):tr('fleetEntry');
-  const iso=(S.ov.geo&&o.ip&&S.ov.geo[o.ip]&&S.ov.geo[o.ip].cc)||(o.role==='kharej'?'EX':'IR');
+  const roleTag=o.role==='kharej'?tr('fleetExit'):o.role==='iran'?tr('fleetEntry'):o.role==='mixed'?tr('fleetMixed'):tr('fleetAuto');
+  const iso=(S.ov.geo&&o.ip&&S.ov.geo[o.ip]&&S.ov.geo[o.ip].cc)||(o.role==='kharej'?'EX':o.role==='iran'?'IR':'--');
   const spEl=h('b.mono'),cnEl=h('b.mono'),upEl=h('b.mono');
   live(()=>{
     const x=S.ov.host;
@@ -327,6 +336,6 @@ export function serversPage(){
     kh?part('s-pair',up,()=>pairCard('c12')):null,
     h('div.srv-dock',null,
       part('sd-tel',[selHost,telMetric,((S.hosts[24]||{}).hosts||{})[selHost]?.length||0],()=>telemetryDock(selHost,selLabel)),
-      part('sd-sw',[o.engine_mode,o.daemon_stale,kh],switchesDock),
+      part('sd-sw',[o.role,o.role_auto,o.engine_mode,o.daemon_stale,kh],switchesDock),
       part('sd-bk',1,backupsDock))];
 }

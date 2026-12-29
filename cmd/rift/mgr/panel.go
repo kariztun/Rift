@@ -219,7 +219,6 @@ func panelEnableWithOpts(opts panelEnableOpts) bool {
 			return false
 		}
 		created = true
-		host, _ := os.Hostname()
 		useHTTP := opts.PlainHTTP && !opts.ForceHTTPS && opts.Domain == ""
 		var user string
 		var ok bool
@@ -236,7 +235,7 @@ func panelEnableWithOpts(opts panelEnableOpts) bool {
 		cfg = &panel.Config{
 			Port:      panelPickPort(),
 			Path:      panel.RandToken(16),
-			Title:     orStr(host, "server"),
+			Title:     "Rift",
 			User:      user,
 			PassHash:  h,
 			PlainHTTP: useHTTP,

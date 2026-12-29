@@ -52,8 +52,16 @@ func acModeOK(mode, binVer string) bool {
 }
 
 // ver_ge(): $1 >= $2, dotted versions.
+// Rift 1.x includes all legacy WatTunnel 2.x–5.x features, so 1.x satisfies 2.x–5.x gates while
+// still comparing 1.x vs 1.x, 2.x–5.x vs 2.x–5.x, and test sentinel 9.9.9 normally.
 func verGE(a, b string) bool {
+	if strings.TrimSpace(a) == "" {
+		return strings.TrimSpace(b) == ""
+	}
 	pa, pb := verParts(a), verParts(b)
+	if pa[0] == 1 && pb[0] >= 2 && pb[0] <= 5 {
+		return true
+	}
 	for i := 0; i < 3; i++ {
 		if pa[i] != pb[i] {
 			return pa[i] > pb[i]

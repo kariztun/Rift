@@ -249,6 +249,65 @@ func listenBlocked(proto string, p int) bool {
 		tunnelUsingPublic(ps, proto, "") != "" || tunnelUsingMisc(ps, "") != ""
 }
 
+// PortCheck describes whether one requested entry-side forwarding port is free.
+type PortCheck struct {
+	Spec   string `json:"spec"`
+	Local  int    `json:"local"`
+	Target int    `json:"target"`
+	Proto  string `json:"proto"`
+	Free   bool   `json:"free"`
+	Reason string `json:"reason"`
+}
+
+// CheckEntryPorts validates and checks each requested entry-side port mapping (comma-separated)
+// against the panel port, existing Rift configs/tunnels, and live listening sockets.
+func CheckEntryPorts(mapSpec string, panelPort int) []PortCheck {
+	var out []PortCheck
+	seen := map[string]bool{}
+	for _, raw := range strings.Split(mapSpec, ",") {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			continue
+		}
+		specs, err := NormSpec(tok)
+		if err != nil || len(specs) == 0 {
+			out = append(out, PortCheck{Spec: tok, Free: false, Reason: "invalid port specification"})
+			continue
+		}
+		for _, m := range specs {
+			ps := SpecL(m)
+			lp := atoi(ps)
+			tp := atoi(SpecT(m))
+			pr := SpecP(m)
+			if pr == "" {
+				pr = "tcp"
+			}
+			key := ps + "/" + pr
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			pc := PortCheck{Spec: m, Local: lp, Target: tp, Proto: pr, Free: true, Reason: "available"}
+			switch {
+			case lp < 1 || lp > 65535 || tp < 1 || tp > 65535:
+				pc.Free, pc.Reason = false, "port out of range"
+			case panelPort > 0 && lp == panelPort && pr == "tcp":
+				pc.Free, pc.Reason = false, "used by web panel"
+			case tunnelUsingPublic(ps, pr, "") != "":
+				pc.Free, pc.Reason = false, "used by tunnel "+tunnelUsingPublic(ps, pr, "")
+			case tunnelUsingListen(ps, "") != "":
+				pc.Free, pc.Reason = false, "used by Rift listener ("+tunnelUsingListen(ps, "")+")"
+			case tunnelUsingMisc(ps, "") != "":
+				pc.Free, pc.Reason = false, "used by Rift service ("+tunnelUsingMisc(ps, "")+")"
+			case portBusy(lp, pr, false):
+				pc.Free, pc.Reason = false, "port is busy on this server"
+			}
+			out = append(out, pc)
+		}
+	}
+	return out
+}
+
 // randOpenPort picks a free random port in 10000-32767 (below the kernel's
 // ephemeral range), then 40000-60000, then a sweep.
 func randOpenPort(proto string, excl []string) (int, error) {

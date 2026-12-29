@@ -570,6 +570,29 @@ func TestVerGE(t *testing.T) {
 	}
 }
 
+func TestVerGERift1x(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"1.0.0", "2.1.0", true},
+		{"1.0.0", "3.3.0", true},
+		{"1.0.0", "4.1.2", true},
+		{"1.0.0", "5.0.0", true},
+		{"1.0.0", "5.1.0", true},
+		{"1.0.0", "1.0.0", true},
+		{"1.0.0", "1.1.0", false},
+		{"1.0.0", "9.9.9", false},
+		{"", "2.1.0", false},
+		{"2.8.9", "2.9.0", false},
+		{"3.2.0", "3.3.0", false},
+	} {
+		if got := verGE(tc.a, tc.b); got != tc.want {
+			t.Errorf("verGE(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
 // ---- Lane B anim pins (measurement screens): every render is pure, every
 // number comes from the fixture; only the presentation moves. ----
 

@@ -2220,7 +2220,9 @@ func scepterConsole() {
 		ClearScreen()
 		switch i {
 		case 0:
-			dispatch("pair_token_cmd")
+			if dispatch("pair_token_cmd") != 0 {
+				Pause()
+			}
 			ClearScreen()
 			continue
 		case 1:

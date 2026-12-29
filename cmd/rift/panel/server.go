@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -290,6 +291,34 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.static(w, r, rest)
 }
 
+var cloudHostRe = regexp.MustCompile(`^ip-\d+-\d+-\d+-\d+$`)
+
+func panelTabTitle(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" || cloudHostRe.MatchString(t) {
+		return product
+	}
+	if hn, err := os.Hostname(); err == nil && hn != "" && t == hn {
+		return product
+	}
+	return t
+}
+
+func (s *Server) hostSnapshot() Host {
+	h := s.be.Host()
+	if h.Role == "" && h.IP != "" {
+		if g, ok := s.geoAll()[h.IP]; ok && g.CC != "" {
+			if strings.EqualFold(g.CC, "IR") {
+				h.Role = "iran"
+			} else {
+				h.Role = "kharej"
+			}
+			h.RoleAuto = true
+		}
+	}
+	return h
+}
+
 func (s *Server) static(w http.ResponseWriter, r *http.Request, rest string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		notFound(w, r)
@@ -305,7 +334,7 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request, rest string) {
 		return
 	}
 	if rest == "index.html" {
-		b = []byte(strings.ReplaceAll(string(b), "{{TITLE}}", htmlEscape(s.conf().Title)))
+		b = []byte(strings.ReplaceAll(string(b), "{{TITLE}}", htmlEscape(panelTabTitle(s.conf().Title))))
 	}
 	// the files are ~180 KB of text that every visit fetched again over a slow link: answer a repeat visit with
 	// 304 (ETag, revalidated each time so an update is never served stale) and the first one gzipped
@@ -618,7 +647,7 @@ func (s *Server) apiOverview(w http.ResponseWriter) {
 		ovTun[i] = ovTunnel{Tunnel: x, LastLink: isLast}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"host": s.be.Host(), "tunnels": ovTun, "kharej": kh, "twofa": s.conf().TOTP != "",
+		"host": s.hostSnapshot(), "tunnels": ovTun, "kharej": kh, "twofa": s.conf().TOTP != "",
 		"watchdog": s.wd.summary(tunnelNames(tun), time.Now()), "alerts": s.al.list(), "latest": s.latestVersion(), "geo": s.geoAll(),
 		"seq": s.ovSeq.Load(),
 	})

@@ -64,8 +64,18 @@ func (fakeBE) MovePorts(string, string, []string) error { return nil }
 func (fakeBE) Carriers(string) (int64, string, []string, []string) {
 	return 0, "", nil, nil
 }
+
+var fakeCheckPorts func(mapSpec string, panelPort int) []PortCheck
+
 func (fakeBE) ACPreset(n, p string) ([]string, error) {
 	return []string{"preset", n, p}, nil
+}
+func (fakeBE) SetRole(string) error { return nil }
+func (fakeBE) CheckPorts(mapSpec string, panelPort int) []PortCheck {
+	if fakeCheckPorts != nil {
+		return fakeCheckPorts(mapSpec, panelPort)
+	}
+	return []PortCheck{{Spec: mapSpec, Local: 443, Target: 443, Proto: "tcp", Free: true, Reason: "available"}}
 }
 
 // fake action state: what the actions called (the panel must only ever call these)

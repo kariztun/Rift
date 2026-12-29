@@ -5,7 +5,7 @@ import { mapCard, hostRate, viaOf } from './map.js';
 import { unit, spark } from './live.js';
 import { runSpeed, askTest } from './jobs.js';
 import { newTunnel, addServer } from './wizard.js';
-import { pill, carName, removeT, tmenu, bulkMenu, empty } from './tunnels.js';
+import { pill, carName, removeT, tmenu, bulkMenu, empty } from './links.js';
 import { t, langNow } from './i18n.js';
 import { go } from './app.js';
 

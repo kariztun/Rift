@@ -98,6 +98,7 @@ var routes = []route{
 	{"GET", "pairing", tierRead, 0, (*Server).apiPairing},
 	{"POST", "pairing", tierManage, 0, (*Server).apiPairingMake},
 	{"POST", "new", tierManage, 0, (*Server).apiNew},
+	{"POST", "ports/check", tierRead, 0, (*Server).apiCheckPorts},
 	{"POST", "kharej/*/tunnel", tierManage, 0, (*Server).apiKharejUnit},
 	{"POST", "kharej/*/keyrotate", tierManage, 0, (*Server).apiKharejKeyRotate},
 	{"POST", "kharej/*/update", tierManage, 0, (*Server).apiKharejUpdate},
@@ -134,6 +135,7 @@ var routes = []route{
 
 	// settings (account: phase 1; panel, certificate, allowlist, alerts: phase 4)
 	{"GET", "settings", tierRead, 0, (*Server).apiSettings},
+	{"PUT", "settings/role", tierManage, 0, (*Server).apiSettingsRole},
 	{"PUT", "settings/alerts", tierManage, 0, (*Server).apiSettingsAlerts},
 	{"PUT", "settings/panel", tierFull, 0, (*Server).apiSettingsPanel},
 	{"POST", "settings/cert", tierManage, 64 << 10, (*Server).apiCertOwner},
@@ -174,6 +176,14 @@ func match(pattern, path string) ([]string, bool) {
 
 // dispatch runs the route for a signed-in session.
 func (s *Server) dispatch(w http.ResponseWriter, r *http.Request, path, ip string, sess *session) {
+	// DPI-safe aliases: plain-HTTP connections across censoring ISPs drop URLs containing "tunnel".
+	// Normalize "links/*" -> "tunnels/*" and "kharej/*/unit" -> "kharej/*/tunnel" while preserving
+	// legacy routes for existing callers and tier tests.
+	if strings.HasPrefix(path, "links/") {
+		path = "tunnels/" + strings.TrimPrefix(path, "links/")
+	} else if strings.HasPrefix(path, "kharej/") && strings.HasSuffix(path, "/unit") {
+		path = strings.TrimSuffix(path, "/unit") + "/tunnel"
+	}
 	known := false
 	for _, rt := range routes {
 		arg, ok := match(rt.pattern, path)

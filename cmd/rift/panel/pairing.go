@@ -12,7 +12,7 @@ import (
 // apiPairing: who this Kharej is paired with and whether its token exists (the token itself is a secret: POST).
 func (s *Server) apiPairing(c *call) {
 	tok, state := s.be.Pairing()
-	c.ok(map[string]any{"made": tok != "", "state": state, "role": s.be.Host().Role})
+	c.ok(map[string]any{"made": tok != "", "state": state, "role": s.hostSnapshot().Role})
 }
 
 // apiPairingMake: action show (the token, full tier like Show token), make (first time) or rotate.
@@ -22,7 +22,7 @@ func (s *Server) apiPairingMake(c *call) {
 		c.fail(http.StatusBadRequest, "bad request")
 		return
 	}
-	if role := s.be.Host().Role; role == "iran" {
+	if role := s.hostSnapshot().Role; role == "iran" {
 		c.fail(http.StatusConflict, "This is the entry server; the pairing token is made on the exit server.")
 		return
 	}
@@ -60,7 +60,7 @@ func (s *Server) apiKharejAdd(c *call) {
 		c.fail(http.StatusBadRequest, "unknown test preset")
 		return
 	}
-	if s.be.Host().Role == "kharej" {
+	if s.hostSnapshot().Role == "kharej" {
 		c.fail(http.StatusConflict, "This is an exit server; add exit servers on the entry server.")
 		return
 	}

@@ -11,6 +11,27 @@ import (
 	"time"
 )
 
+func (s *Server) apiSettingsRole(c *call) {
+	var in struct{ Role string }
+	if c.json(&in) != nil {
+		c.fail(http.StatusBadRequest, "bad request")
+		return
+	}
+	in.Role = strings.ToLower(strings.TrimSpace(in.Role))
+	if in.Role != "iran" && in.Role != "kharej" {
+		c.fail(http.StatusBadRequest, "Role must be iran or kharej.")
+		return
+	}
+	if err := s.be.SetRole(in.Role); err != nil {
+		s.audit(c, "server role", in.Role, err.Error())
+		c.fail(http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit(c, "server role", in.Role, "ok")
+	s.notifyOverview()
+	c.ok(map[string]any{"ok": true, "role": in.Role})
+}
+
 func (s *Server) apiSettings(c *call) {
 	cfg := s.conf()
 	c.ok(map[string]any{
@@ -65,10 +86,6 @@ func (s *Server) apiSettingsPanel(c *call) {
 	in.Title = strings.TrimSpace(in.Title)
 	if in.Title == "" || len(in.Title) > 60 || strings.ContainsAny(in.Title, "<>\"\n") {
 		c.fail(http.StatusBadRequest, "Title: 1-60 characters, no < > or quotes.")
-		return
-	}
-	if strings.Contains(strings.ToLower(in.Title), "rift") || strings.Contains(strings.ToLower(in.Title), "riftnel") {
-		c.fail(http.StatusBadRequest, "The title must not name the tunnel software: it shows before sign-in and in the 2FA app.")
 		return
 	}
 	if len(in.Path) < 16 || len(in.Path) > 64 || strings.Trim(in.Path, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" {

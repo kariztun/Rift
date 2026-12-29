@@ -307,7 +307,7 @@ func canHotReloadMaxMB(n string) bool {
 			continue
 		}
 		anyActive = true
-		if isStale(u) || verCompare(runningVer(u), "4.6.3") < 0 {
+		if isStale(u) || !verGE(runningVer(u), "4.6.3") {
 			return false
 		}
 	}
