@@ -79,8 +79,8 @@ export function newTunnel(pre = {}) {
   };
 
   const err = h('p.err', { role: 'alert' });
-  const chips = h('div.chips', { onclick: e => { if (e.target === chips) inp.focus(); } });
-  const inp = h('input', { 'aria-label': 'Ports', spellcheck: 'false', autocomplete: 'off' });
+  const chips = h('div.chips.ltr', { dir: 'ltr', onclick: e => { if (e.target === chips) inp.focus(); } });
+  const inp = h('input.ltr', { dir: 'ltr', 'aria-label': 'Ports', spellcheck: 'false', autocomplete: 'off' });
   const pCheckBox = h('div.nt2-pchecks');
   const pairBar = h('div.nt2-pair');
   const tokWrap = h('div.nt2-tokwrap');
@@ -173,8 +173,8 @@ export function newTunnel(pre = {}) {
 
   const domBox = () => h('details.mo', st.domain ? { open: true } : null,
     h('summary', null, 'Cloudflare domain, if you have one'),
-    h('input.in', {
-      placeholder: 'cdn.example.com', value: st.domain, spellcheck: 'false', 'aria-label': 'Cloudflare domain',
+    h('input.in.ltr', {
+      dir: 'ltr', placeholder: 'cdn.example.com', value: st.domain, spellcheck: 'false', 'aria-label': 'Cloudflare domain',
       oninput: e => st.domain = e.target.value.trim(),
     }),
     h('p.hint', null, st.how === 'pick'
@@ -183,8 +183,8 @@ export function newTunnel(pre = {}) {
 
   const coverBox = () => h('details.mo', { open: true },
     h('summary', null, 'Cover site / SNI (Vision REALITY)'),
-    h('input.in', {
-      placeholder: 'www.microsoft.com', value: st.domain, spellcheck: 'false', 'aria-label': 'Cover site / SNI',
+    h('input.in.ltr', {
+      dir: 'ltr', placeholder: 'www.microsoft.com', value: st.domain, spellcheck: 'false', 'aria-label': 'Cover site / SNI',
       oninput: e => st.domain = e.target.value.trim(),
     }),
     h('p.hint', null, 'Real TLS 1.3 cover site shown to active probes (default: www.microsoft.com).'));
@@ -235,7 +235,7 @@ export function newTunnel(pre = {}) {
   function paintTokBox() {
     if (st.where !== 'here') { tokWrap.replaceChildren(); return; }
     const info = h('p.hint');
-    const ta = h('textarea.in', { rows: 3, placeholder: 'rift1:', spellcheck: 'false', 'aria-label': 'Token from the exit server' });
+    const ta = h('textarea.in.ltr', { dir: 'ltr', rows: 3, placeholder: 'rift1:', spellcheck: 'false', 'aria-label': 'Token from the exit server' });
     ta.value = st.token;
     const read = () => {
       st.token = ta.value.trim();
@@ -489,9 +489,9 @@ export function newTunnel(pre = {}) {
         h('p.hint', null, '8443:443 opens 8443 here and forwards to 443 on the exit server. Checked live before testing.'),
         pCheckBox),
       h('div.nt2-name-col', null,
-        h('label.fl', { for: 'ntName' }, tr('nameOptional'), ' ', small('optional')),
-        h('input.in', {
-          id: 'ntName', placeholder: 'Chosen for you', spellcheck: 'false', autocomplete: 'off',
+        h('label.fl', { for: 'ntName' }, tr('nameOptional'), ' ', small(tr('optionalLabel'))),
+        h('input.in.ltr', {
+          dir: 'ltr', id: 'ntName', placeholder: 'Chosen for you', spellcheck: 'false', autocomplete: 'off',
           oninput: e => st.name = e.target.value.trim(),
         }))),
     connBox,

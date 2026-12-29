@@ -1,6 +1,7 @@
 // The panel's building blocks: elements, icons, hover cards, dialogs, menus, toasts, small charts. No product name in
 // any static file: they are served before sign-in. The CSP blocks style="" inside markup, so styles go through setProperty.
 import {board,dotable} from './matrix.js';
+import {t as tr,isRTL} from './i18n.js';
 export const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
 export const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 /* h('div.card',{onclick,css:{'--k':1},'aria-label':x},...children): strings become text nodes, never markup */
@@ -37,9 +38,9 @@ export const isoDay=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'
 /* the server's time. Its stamps are compared with this and never with the browser's own clock, which can be an hour off */
 let skew=0,synced=false;export const nowS=()=>Date.now()/1000+skew,nowD=()=>new Date(nowS()*1000);
 export function syncClock(date,sent){const got=Date.now(),t=Date.parse(date||'');if(!t||got-sent>3000&&synced)return;synced=true;const s=t/1000+.5-(sent+got)/2000;if(Math.abs(s-skew)>2)skew=Math.abs(s)>2?s:0}
-export function dayWord(t){const d=new Date(t*1000),n=nowD();if(isoDay(d)===isoDay(n))return 'Today';n.setDate(n.getDate()-1);return isoDay(d)===isoDay(n)?'Yesterday':dayName(d,{month:'long',day:'numeric'})}
+export function dayWord(t){const d=new Date(t*1000),n=nowD();if(isoDay(d)===isoDay(n))return tr('todayWord');n.setDate(n.getDate()-1);return isoDay(d)===isoDay(n)?tr('yesterdayWord'):dayName(d,{month:'long',day:'numeric'})}
 export const when=t=>dayWord(t)+' '+hm(t);
-export const ago=t=>{const s=nowS()-t;return s<60?'just now':s<3600?Math.round(s/60)+' min ago':s<86400?Math.round(s/3600)+' h ago':dur(s)+' ago'};
+export const ago=t=>{const s=nowS()-t;return s<60?tr('justNow'):s<3600?tr('minAgo',{n:Math.round(s/60)}):s<86400?tr('hAgo',{n:Math.round(s/3600)}):tr('durAgo',{d:dur(s)})};
 export const spl=(v,u,cls)=>{const s=String(v),i=s.indexOf('.');return h('span.n'+(cls?'.'+cls:''),null,i<0?s:s.slice(0,i),i<0?null:h('span.fr',null,s.slice(i)),u?h('span.u',null,u):null)};
 /* ---- a page's life ----
    A page is made of parts. Each part remembers what it was made of and holds its own subscriptions, so that new data
@@ -103,7 +104,7 @@ export function ask(title,{text,fields=[],ok='Go ahead',danger=false,full=false,
 /* ---- menus and drop-downs ---- */
 export function menu(b,items){$$('.menu:not(.dd-p)').forEach(x=>x.remove());const m=h('div.menu',{popover:'auto',role:'menu'},items.filter(x=>x!==false).map((x,i)=>x?h('button'+(x[3]?'.red':''),{type:'button',role:'menuitem',css:{'--w':i},onclick:()=>{m.hidePopover();x[2]()}},ico(x[0]),x[1]):h('hr')));
   m.addEventListener('toggle',e=>{if(e.newState==='closed')setTimeout(()=>m.remove(),0)});m.addEventListener('keydown',e=>{const a=[...m.querySelectorAll('button')],k=a.indexOf(document.activeElement);if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();a[(k+(e.key==='ArrowDown'?1:-1)+a.length)%a.length].focus()}});
-  (b.closest('dialog')||document.body).append(m);m.showPopover();const r=b.getBoundingClientRect();m.style.left=Math.max(8,Math.min(innerWidth-m.offsetWidth-8,r.right-m.offsetWidth))+'px';const up=r.bottom+6+m.offsetHeight>innerHeight;m.style.top=(up?Math.max(8,r.top-m.offsetHeight-6):r.bottom+6)+'px';m.classList.toggle('up',up);m.querySelector('button').focus({preventScroll:true})}
+  (b.closest('dialog')||document.body).append(m);m.showPopover();const r=b.getBoundingClientRect(),rawLeft=isRTL()?r.left:r.right-m.offsetWidth;m.style.left=Math.max(8,Math.min(innerWidth-m.offsetWidth-8,rawLeft))+'px';const up=r.bottom+6+m.offsetHeight>innerHeight;m.style.top=(up?Math.max(8,r.top-m.offsetHeight-6):r.bottom+6)+'px';m.classList.toggle('up',up);m.querySelector('button').focus({preventScroll:true})}
 /* the native select stays (it holds the value and fires change) behind a button with our own list */
 export function dd(sel,lab){sel.hidden=true;const l=h('span'),b=h('button.in.dd-b',{type:'button','aria-haspopup':'listbox','aria-expanded':'false','aria-label':lab?lab.textContent:sel.getAttribute('aria-label')},l,ico('chev')),p=h('div.dd-p.menu',{popover:'auto',role:'listbox'}),w=h('div.dd',null,sel,b,p);
   const sync=()=>{l.textContent=sel.selectedOptions[0]?sel.selectedOptions[0].textContent:''};
@@ -118,7 +119,7 @@ export const seg=(opts,cur,fn,lab)=>{const mk=h('i.sgi'),s=h('div.seg',{role:'gr
   opts.forEach(([k,t])=>s.append(h('button',{type:'button','aria-pressed':k===cur,onclick:e=>{s.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===e.currentTarget));put();fn(k)}},t)));requestAnimationFrame(()=>{mk.style.transition='none';put();void mk.offsetWidth;mk.style.transition=''});s.put=put;return s};
 /* ---- small pieces ---- */
 export const card=(c,title,right,...body)=>h('section.card'+(c?'.'+c:''),null,title&&h('div.ch',null,h('h2',null,...[].concat(title)),right),...body);
-export const small=t=>h('span.n',null,t);
+export const small=t=>h('span.ch-sub',null,t);
 export const kv=(k,v)=>h('div.kv',null,h('span',null,k),h('span.n',null,v));
 export const row=(l,d,x)=>h('div.set.sm',null,h('div',null,h('b',null,l),d&&h('p',null,d)),x);
 export const bar=(n,p,v,c)=>[h('span',null,n),h('div.trk'+(c?'.'+c:''),null,h('i',{css:{width:Math.max(0,Math.min(100,p||0))+'%'}})),h('span.n',null,v)];

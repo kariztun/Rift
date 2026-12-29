@@ -1,5 +1,5 @@
 // Tunnels: Split Command Deck, single-tunnel detail & settings views, and every action on a tunnel or its ports.
-import {h,sv,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,pillOf,rate,mb,bytes,dur,when,ago,toast,modal,nowS} from './ui.js';
+import {h,sv,$$,ico,btn,ib,spin,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,pillOf,rate,mb,bytes,dur,when,ago,toast,modal,nowS} from './ui.js';
 import {S,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs,seed} from './store.js';
 import {liveCard,ribbonOf,unit,bootView,wdOf,points} from './live.js';
 import {runSpeed,runTune,askTest,tool,jobsCard,jobList,tokenBox,useCarrier,lastResults} from './jobs.js';
@@ -110,33 +110,81 @@ const REV=[['tls','tls','The usual choice'],['tcp','tcp','Plain TCP, fastest'],[
 const addRev=t=>act(P(t.name)+'/tool',{title:'Add a reverse leg to '+t.name,fields:[{k:'carrier',label:'Carrier of the new leg',cards:REV.filter(c=>!(t.carrier||'').split('+').includes(c[0]+'-rev'))}],body:{op:'addrev'},confirm:'The exit server connects back to this server for this leg, on a random free port. Both restart, so open connections drop for a few seconds.',ok:'Add the leg'});
 const SHAPES=/^(ptcp|spray|gre-tcp|ipip-tcp)/;
 
-/* every tool of one tunnel, as data */
+/* ================= helpers ================= */
+const fmtRtt=r=>{const v=Number(r);return r!==''&&r!=null&&isFinite(v)&&v>0?Math.round(v)+' ms':'–'};
+const LEG_COLS=['#3b82f6','#f97316','#34d399','#a78bfa','#ec4899','#38bdf8'];
+const BOND_MODES=[
+  {id:'balanced',col:'#34d399',nameKey:'modeBalanced',descKey:'modeBalancedDesc'},
+  {id:'adaptive',col:'#3b82f6',nameKey:'modeAdaptive',descKey:'modeAdaptiveDesc'},
+  {id:'active-backup',col:'#f97316',nameKey:'modeBackup',descKey:'modeBackupDesc'},
+  {id:'replicate',col:'#a78bfa',nameKey:'modeReplicate',descKey:'modeReplicateDesc'},
+];
+const modeMeta=id=>BOND_MODES.find(x=>x.id===id)||BOND_MODES[0];
+
+function predictShares(ps,mode){
+  const out=new Map();
+  const active=ps.filter(p=>p.alive&&!p.muted);
+  if(!active.length){ps.forEach(p=>out.set(p.name,0));return out}
+  const rttOf=p=>{const v=Number(p.rtt);return isFinite(v)&&v>0?v:9999};
+  if(mode==='replicate'){
+    ps.forEach(p=>out.set(p.name,p.alive&&!p.muted?100:0));
+    return out;
+  }
+  if(mode==='active-backup'){
+    const best=[...active].sort((a,b)=>rttOf(a)-rttOf(b))[0];
+    ps.forEach(p=>out.set(p.name,p.name===best.name?100:0));
+    return out;
+  }
+  if(mode==='adaptive'){
+    if(active.length===1){ps.forEach(p=>out.set(p.name,p.name===active[0].name?100:0));return out}
+    const sorted=[...active].sort((a,b)=>rttOf(a)-rttOf(b));
+    const top=sorted[0],rest=sorted.slice(1);
+    const topShare=active.length===2?82:74,rem=100-topShare;
+    const invs=rest.map(p=>1/Math.max(10,rttOf(p)));
+    const invSum=invs.reduce((a,b)=>a+b,0)||1;
+    let used=topShare;
+    ps.forEach(p=>out.set(p.name,0));
+    out.set(top.name,topShare);
+    rest.forEach((p,i)=>{
+      const v=i===rest.length-1?Math.max(0,100-used):Math.max(1,Math.round(rem*invs[i]/invSum));
+      used+=v;out.set(p.name,v);
+    });
+    return out;
+  }
+  // balanced
+  const base=Math.floor(100/active.length);let rem=100-base*active.length;
+  ps.forEach(p=>out.set(p.name,0));
+  active.forEach(p=>{const add=rem>0?1:0;if(rem>0)rem--;out.set(p.name,base+add)});
+  return out;
+}
+
+/* every tool of one tunnel, as structured data */
 function toolsOf(t){
   const c=t.carrier||'',ir=iran(t),pool=/^(tcp|tls|ws|wss|h2|h2c|grpc|stealth|sudoku|xhttp|vision|chameleon)(\+(tcp|tls|ws|wss|h2|h2c|grpc|stealth|sudoku|xhttp|vision|chameleon))*$/.test(c),cdn=/^(ws|wss|h2|h2c|grpc|xhttp)$/.test(c),bl=blockedOf(t.name),far=placeOf(t);
   return[
-    bl&&['check','Allow '+bl+' there','The exit server refuses these ports; no restart',()=>allowPorts(t),'hot'],
-    ir&&!t.reverse&&t.paired&&!SHAPES.test(c)&&['swap','Add a reverse leg',far+' also connects back here, so one blocked direction is not the end',()=>addRev(t)],
-    ir&&legs(t)>1&&['restart','Test the legs again','Adds back the ones that work now',()=>toolOp(t,'bondretest','Test the legs of '+t.name+' again','Every leg is tested, also the ones that failed before, and one that works again joins.')],
-    ir&&!t.reverse&&pool&&['eye','Best anti-censorship','Tries every fake name, split and ECH mix',()=>toolOp(t,'acmatrix','Find the best anti-censorship for '+t.name,'Tests every fake name, desync mode and ECH mix on this route and applies the fastest. It takes a few minutes, and the tunnel restarts once at the end.')],
-    ir&&!t.reverse&&cdn&&['bolt','Tune the Cloudflare path','Fastest edges for this tunnel’s domain',()=>toolOp(t,'cdntune','Tune the Cloudflare path of '+t.name,'Finds the edges that serve this tunnel’s domain, with ECH and TLS settings, and applies the best. The tunnel needs a domain for this.')],
-    ['pulse','Why is it slow?','Checks the link, loss, limits and both servers',()=>diagnose(t)],
-    ['plus','Add a port',ir?'One more port for your users':'One more port the entry server may use',()=>addPort(t)],
-    ['list','Edit all ports','The whole list as text',()=>editPorts(t)],
-    ir&&['route','IPv6','Turn it on or off for this tunnel',()=>go('tunnels/'+t.name+'/settings')],
-    ir&&['route','Move ports','Hand ports over to another tunnel',()=>movePorts(t)],
-    ['gauge','Limit a port','Speed cap or quota',()=>limitPort(t)],
-    ['key','Show token','To set this tunnel up again',()=>showToken(t)],
-    ['pen','Rename','It restarts under the new name',()=>rename(t)],
-    ['box','Reset traffic','Sets the counters back to zero',()=>toolOp(t,'resettraffic','Reset the traffic of '+t.name+'?','The lifetime counters go back to zero. The tunnel restarts.')],
-    t.paired&&ir&&['server','Forget pairing','Manage the exit server from its own console',()=>act(P(t.name)+'/pair-forget',{danger:true,title:'Forget the pairing of '+t.name+'?',confirm:'This panel can then no longer change the other side of '+t.name+'. The tunnel restarts and keeps working.',ok:'Forget'}).then(r=>{if(r){toast('Pairing forgotten');loadOverview()}})],
-    ['trash','Delete','Removes its settings, key and token',()=>removeT(t),'bad'],
+    bl&&{id:'allow',grp:'conn',i:'check',title:tr('toolAllowTitle',{ports:bl}),desc:tr('toolAllowDesc'),fn:()=>allowPorts(t),cls:'hot'},
+    ir&&!t.reverse&&t.paired&&!SHAPES.test(c)&&{id:'addrev',grp:'conn',i:'swap',title:tr('toolAddRevTitle'),desc:tr('toolAddRevDesc',{far}),fn:()=>addRev(t)},
+    ir&&legs(t)>1&&{id:'bondretest',grp:'conn',i:'restart',title:tr('toolBondRetestTitle'),desc:tr('toolBondRetestDesc'),fn:()=>toolOp(t,'bondretest','Test the legs of '+t.name+' again','Every leg is tested, also the ones that failed before, and one that works again joins.')},
+    ir&&!t.reverse&&pool&&{id:'acmatrix',grp:'conn',i:'eye',title:tr('toolACMatrixTitle'),desc:tr('toolACMatrixDesc'),fn:()=>toolOp(t,'acmatrix','Find the best anti-censorship for '+t.name,'Tests every fake name, desync mode and ECH mix on this route and applies the fastest. It takes a few minutes, and the tunnel restarts once at the end.')},
+    ir&&!t.reverse&&cdn&&{id:'cdntune',grp:'conn',i:'bolt',title:tr('toolCDNTuneTitle'),desc:tr('toolCDNTuneDesc'),fn:()=>toolOp(t,'cdntune','Tune the Cloudflare path of '+t.name,'Finds the edges that serve this tunnel’s domain, with ECH and TLS settings, and applies the best. The tunnel needs a domain for this.')},
+    {id:'diagnose',grp:'conn',i:'pulse',title:tr('toolWhySlowTitle'),desc:tr('toolWhySlowDesc'),fn:()=>diagnose(t)},
+    {id:'addport',grp:'ports',i:'plus',title:tr('toolAddPortTitle'),desc:ir?tr('toolAddPortIrDesc'):tr('toolAddPortExDesc'),fn:()=>addPort(t)},
+    {id:'editports',grp:'ports',i:'list',title:tr('toolEditPortsTitle'),desc:tr('toolEditPortsDesc'),fn:()=>editPorts(t)},
+    ir&&{id:'ipv6',grp:'conn',i:'route',title:tr('toolIPv6Title'),desc:tr('toolIPv6Desc'),fn:()=>go('tunnels/'+t.name+'/settings')},
+    ir&&{id:'moveports',grp:'ports',i:'route',title:tr('toolMovePortsTitle'),desc:tr('toolMovePortsDesc'),fn:()=>movePorts(t)},
+    {id:'limitport',grp:'ports',i:'gauge',title:tr('toolLimitPortTitle'),desc:tr('toolLimitPortDesc'),fn:()=>limitPort(t)},
+    {id:'token',grp:'tun',i:'key',title:tr('toolShowTokenTitle'),desc:tr('toolShowTokenDesc'),fn:()=>showToken(t)},
+    {id:'rename',grp:'tun',i:'pen',title:tr('toolRenameTitle'),desc:tr('toolRenameDesc'),fn:()=>rename(t)},
+    {id:'resettraffic',grp:'tun',i:'box',title:tr('toolResetTrafficTitle'),desc:tr('toolResetTrafficDesc'),fn:()=>toolOp(t,'resettraffic','Reset the traffic of '+t.name+'?','The lifetime counters go back to zero. The tunnel restarts.')},
+    t.paired&&ir&&{id:'forgetpair',grp:'conn',i:'server',title:tr('toolForgetPairTitle'),desc:tr('toolForgetPairDesc'),fn:()=>act(P(t.name)+'/pair-forget',{danger:true,title:'Forget the pairing of '+t.name+'?',confirm:'This panel can then no longer change the other side of '+t.name+'. The tunnel restarts and keeps working.',ok:'Forget'}).then(r=>{if(r){toast('Pairing forgotten');loadOverview()}})},
+    {id:'delete',grp:'tun',i:'trash',title:tr('toolDeleteTitle'),desc:tr('toolDeleteDesc'),fn:()=>removeT(t),cls:'bad'},
   ].filter(Boolean);
 }
-const GR=[['Ports',/port/i],['This tunnel',/^(Show token|Rename|Reset traffic|Delete)$/],['Connection',/./]],grp=a=>/^Allow/.test(a)?'Connection':GR.find(g=>g[1].test(a))[0];
-const tiles=(t,after)=>h('div.xg',null,['Connection','Ports','This tunnel'].map(g=>[g,toolsOf(t).filter(x=>grp(x[1])===g)]).filter(g=>g[1].length).map(([g,L])=>h('div.xt',null,h('p.cgl',null,g),L.map(([i,a,b,f,c])=>h('button.tool'+(c?'.'+c:''),{type:'button',onclick:()=>{after&&after();f()}},h('span.ti2',null,ico(i)),h('span.tx',null,h('b',null,a),h('span',null,b)))))));
-export const quickTunnel=t=>{const n=t.name,ok=isUp(t),ir=iran(t),no='it has no link';return[...(ir?[['gauge','Speed test',ok?'a few seconds':no,()=>runSpeed(n),!ok],['gear','Auto tune',ok?'5 to 10 minutes':no,()=>runTune(n),!ok],['swap','Test carriers','you pick which',()=>askTest(n)]]:[['gauge','Limit a port','speed or quota',()=>limitPort(t)],['key','Show token','for the entry server',()=>showToken(t)],['list','Edit all ports','as text',()=>editPorts(t)]]),['pulse','Why is it slow?','checks both ends',()=>diagnose(t)],['plus','Add a port',ir?'for your users':'the entry server may use',()=>addPort(t)],['restart','Restart',t.active?'drops connections':'it is stopped',()=>unit(n,'restart'),!t.active],t.active?['stop','Stop','until you start it',()=>unit(n,'stop')]:['play','Start','bring it up',()=>unit(n,'start')],['route','Open','its page',()=>go('tunnels/'+n)]]};
-export const allTools=t=>{const d=dlg('w.job',h('h2.mb',null,'Tools for '+t.name),tiles(t,()=>d.close()),fx(btn(tr('close'),'',()=>d.close())))};
-export const tmenu=(b,t,open)=>{const ok=iran(t)&&isUp(t),T=Object.fromEntries(toolsOf(t).map(x=>[x[1],x]));const it=k=>T[k]&&[T[k][0],k,T[k][3],k==='Delete'];menu(b,[open&&['route','Open',()=>go('tunnels/'+t.name)],ok&&['gauge','Speed test',()=>runSpeed(t.name)],ok&&['swap','Test carriers',()=>askTest(t.name)],ok&&open&&['gear','Auto tune',()=>runTune(t.name)],it('Why is it slow?'),it('Add a port'),['gear','Settings',()=>go('tunnels/'+t.name+'/settings')],it('Show token'),it('Rename'),['bolt','All tools',()=>allTools(t)],null,it('Delete')].filter(x=>x!==undefined&&x!==false))};
+const GRP_META=[['conn','grpConnection'],['ports','grpPorts'],['tun','grpThisTunnel']];
+const tiles=(t,after)=>h('div.xg',null,GRP_META.map(([g,lk])=>[lk,toolsOf(t).filter(x=>x.grp===g)]).filter(g=>g[1].length).map(([lk,L])=>h('div.xt',null,h('p.cgl',null,tr(lk)),L.map(x=>h('button.tool'+(x.cls?'.'+x.cls:''),{type:'button',onclick:()=>{after&&after();x.fn()}},h('span.ti2',null,ico(x.i)),h('span.tx',null,h('b',null,x.title),h('span',null,x.desc)))))));
+export const quickTunnel=t=>{const n=t.name,ok=isUp(t),ir=iran(t),no=tr('noLinkSub');return[...(ir?[['gauge',tr('speedTest'),ok?'a few seconds':no,()=>runSpeed(n),!ok],['gear',tr('autoTune'),ok?'5 to 10 minutes':no,()=>runTune(n),!ok],['swap',tr('testCarriers'),'you pick which',()=>askTest(n)]]:[['gauge',tr('toolLimitPortTitle'),'speed or quota',()=>limitPort(t)],['key',tr('toolShowTokenTitle'),'for the entry server',()=>showToken(t)],['list',tr('toolEditPortsTitle'),'as text',()=>editPorts(t)]]),['pulse',tr('toolWhySlowTitle'),tr('checksBothEnds'),()=>diagnose(t)],['plus',tr('toolAddPortTitle'),ir?tr('toolAddPortIrDesc'):tr('toolAddPortExDesc'),()=>addPort(t)],['restart',tr('restart'),t.active?'drops connections':'it is stopped',()=>unit(n,'restart'),!t.active],t.active?['stop',tr('stop'),'until you start it',()=>unit(n,'stop')]:['play',tr('start'),'bring it up',()=>unit(n,'start')],['route',tr('openTunnel'),'its page',()=>go('tunnels/'+n)]]};
+export const allTools=t=>{const d=dlg('w.job',h('h2.mb',null,tr('openFullTools')+' · '+t.name),tiles(t,()=>d.close()),fx(btn(tr('close'),'',()=>d.close())))};
+export const tmenu=(b,t,open)=>{const ok=iran(t)&&isUp(t),T=Object.fromEntries(toolsOf(t).map(x=>[x.id,x]));const it=k=>T[k]&&[T[k].i,T[k].title,T[k].fn,k==='delete'];menu(b,[open&&['route',tr('openTunnel'),()=>go('tunnels/'+t.name)],ok&&['gauge',tr('speedTest'),()=>runSpeed(t.name)],ok&&['swap',tr('testCarriers'),()=>askTest(t.name)],ok&&open&&['gear',tr('autoTune'),()=>runTune(t.name)],it('diagnose'),it('addport'),['gear',tr('tunnelSettings'),()=>go('tunnels/'+t.name+'/settings')],it('token'),it('rename'),['bolt',tr('openFullTools'),()=>allTools(t)],null,it('delete')].filter(x=>x!==undefined&&x!==false))};
 export const three=t=>{const off=!isUp(t),far=placeOf(t);return h('div.tools',null,
   tool({t:t.name,kind:'tune',icon:'gear',label:tr('autoTune'),off,desc:'Keeps '+carName(t)+' and finds its fastest settings, 5 to 10 minutes. The tunnel restarts once per try, so open connections drop for a few seconds each time.',run:()=>runTune(t.name)}),
   tool({t:t.name,kind:'retest',icon:'swap',label:tr('testCarriers'),desc:'Tries every way to '+far+' and puts the tunnel on the fastest. You pick which test.',run:()=>askTest(t.name)}),
@@ -249,7 +297,7 @@ function uptimeBarDeck(t){
 function inspectorPorts(t){
   const n=t.name,ir=iran(t),box=h('div',{css:{display:'flex','flex-direction':'column',gap:'6px'}});
   const err=h('p.err',{role:'alert'});
-  const inp=h('input.in',{placeholder:tr('addPortPh'),'aria-label':'New port',css:{height:'34px','font-size':'12px'},onkeydown:e=>{if(e.key==='Enter'){e.preventDefault();add()}}});
+  const inp=h('input.in.ltr',{dir:'ltr',placeholder:tr('addPortPh'),'aria-label':'New port',css:{height:'34px','font-size':'12px'},onkeydown:e=>{if(e.key==='Enter'){e.preventDefault();add()}}});
   let all=false,key='';
   const add=async()=>{
     err.textContent='';
@@ -449,52 +497,420 @@ function thead(t,tab){
   return h('div.head',null,
     h('div.thd',null,ib('back',tr('tunnels'),()=>go('tunnels')),
       h('div',null,h('h1',null,h('span.ltr',null,n),' ',pill(t)),
-        h('p',null,(iran(t)?hereName()+' → '+placeOf(t):placeOf(t)+' → '+hereName())+' · '+carName(t)+(isUp(t)&&t.uptime?', up '+t.uptime:'')))),
+        h('p',null,h('span.ltr',null,(iran(t)?hereName()+' → '+placeOf(t):placeOf(t)+' → '+hereName())+' · '+carName(t)+(isUp(t)&&t.uptime?', up '+t.uptime:''))))),
     h('div.acts',null,
       seg([['live',tr('viewLive')],['settings',tr('viewSettings')]],tab,k=>go('tunnels/'+n+(k==='settings'?'/settings':'')),'View'),
       t.active||S.busy[n]?[btn(tr('restart'),'on-bg',()=>unit(n,'restart'),'restart'),btn(tr('stop'),'on-bg',()=>unit(n,'stop'),'stop')]:btn(tr('start'),'pri',()=>unit(n,'start'),'play'),
       ib('more','More for '+n,e=>tmenu(e.currentTarget,t))));
 }
 function tunnelPage(t,tab){
-  const n=t.name,bl=blockedOf(n),K=tkey(t),slow=Math.floor(Date.now()/300000),p=(id,key,f)=>part('p-'+n+id,key,f);
+  const n=t.name,bl=blockedOf(n),K=tkey(t),multi=legs(t)>1,slow=Math.floor(Date.now()/300000),p=(id,key,f)=>part('p-'+n+id,key,f);
   if(tab==='settings')return[p('head2',K,()=>thead(t,'settings')),p('set',1,()=>settings(t)),p('boot',1,()=>bootView(n))];
   return[p('head',[K,S.busy[n]],()=>thead(t,'live')),
     bl&&h('div.note.warn.c12.mb',null,ico('warn'),h('div',null,h('b',null,tr('portsRefused')+': '+bl),h('p',null,tr('refusedBanner',{ports:bl}))),btn(tr('allowRefused',{ports:bl}),'pri',()=>allowPorts(t))),
     h('div.grid.tpg',null,
-      p('three',[isUp(t),t.carrier,placeOf(t)],()=>h('div.c12.t4',null,iran(t)&&three(t),tool({icon:'pulse',t:n,kind:'diagnose',label:tr('whySlow'),sub:'checks both ends',desc:'Checks the link, loss, limits and the load of both servers.',run:()=>diagnose(t)}),!iran(t)&&[tool({icon:'gauge',label:'Limit a port',sub:'speed or quota',desc:'A cap or a quota for one port.',run:()=>limitPort(t)}),tool({icon:'key',label:'Show token',sub:'for the entry server',desc:'Paste it on the entry server to connect.',run:()=>showToken(t)})])),
+      p('three',[isUp(t),t.carrier,placeOf(t)],()=>h('div.c12.t4',null,iran(t)&&three(t),tool({icon:'pulse',t:n,kind:'diagnose',label:tr('whySlow'),sub:tr('checksBothEnds'),desc:tr('toolWhySlowDesc'),run:()=>diagnose(t)}),!iran(t)&&[tool({icon:'gauge',label:tr('toolLimitPortTitle'),sub:tr('toolLimitPortDesc'),desc:tr('toolLimitPortDesc'),run:()=>limitPort(t)}),tool({icon:'key',label:tr('toolShowTokenTitle'),sub:tr('toolShowTokenDesc'),desc:tr('toolShowTokenDesc'),run:()=>showToken(t)})])),
+      multi&&p('bond',[t.carrier,t.reverse,t.peer,isUp(t),t.paired,placeOf(t)],()=>bondFlowCard(t)),
       h('div.c8.stack',null,p('live',1,()=>h('section.card',null,liveCard([n],''))),p('ports',[t.ports,bl],()=>h('section.card',{id:'ports'},portsTable(t))),p('log',1,()=>logCard(n))),
-      h('div.c4.stack',null,p('link',[t.carrier,t.reverse,t.peer,isUp(t),t.paired,placeOf(t)],()=>linkCard(t)),p('up',[wkey(n),slow,t.active],()=>{const w=wdOf(n);return card('',[tr('uptimeStripTitle'),small(tr('last24h'))],h('span.mut.n',null,w?w.ongoing_since?tr('downFor',{d:dur(nowS()-w.ongoing_since)}):w.outages?tr('outagesCount',{n:w.outages}):tr('noOutages'):''),ribbonOf(n,{big:true}))}),p('jobs',1,()=>jobsCard('',n))),
+      h('div.c4.stack',null,!multi&&p('link',[t.carrier,t.reverse,t.peer,isUp(t),t.paired,placeOf(t)],()=>linkCard(t)),p('up',[wkey(n),slow,t.active],()=>{const w=wdOf(n);return card('',[tr('uptimeStripTitle'),small(tr('last24h'))],h('span.mut',null,w?w.ongoing_since?tr('downFor',{d:dur(nowS()-w.ongoing_since)}):w.outages?tr('outagesCount',{n:w.outages}):tr('noOutages'):''),ribbonOf(n,{big:true}))}),p('jobs',1,()=>jobsCard('',n))),
       p('tools',[K],()=>card('c12',tr('openFullTools'),null,tiles(t)))),
     p('boot',1,()=>bootView(n))];
 }
 
 function portsTable(t){
-  const n=t.name,ir=iran(t),box=h('div'),tot=h('span.mut.n'),inp=h('input.in',{placeholder:tr('addPortPh'),'aria-label':'New port',onkeydown:e=>{if(e.key==='Enter'){e.preventDefault();add()}}}),err=h('p.err',{role:'alert'});let all=false,key='';
+  const n=t.name,ir=iran(t),box=h('div'),tot=h('span.mut'),inp=h('input.in.ltr',{dir:'ltr',placeholder:tr('addPortPh'),'aria-label':tr('addPortPh'),onkeydown:e=>{if(e.key==='Enter'){e.preventDefault();add()}}}),err=h('p.err',{role:'alert'});let all=false,key='';
   const add=async()=>{err.textContent='';const out=[],used=ir?usedPorts():new Set();for(const x of norm(inp.value).split(/[\s,]+/).filter(Boolean)){const r=readPort(x,used);if(r.err){err.textContent=r.err;return}r.ports.forEach(p=>out.push(p))}if(!out.length){inp.focus();return}const r=await savePorts(n,[...(tun(n).ports||[]),...out],out.length>1?out.length+' ports are open':'Port '+out[0]+' is open');if(r)inp.value=''};
-  const draw=()=>{const cur=tun(n)||t,ps=portsOf(cur).map((p,i)=>({...p,i})),big=Math.max(1,...ps.map(p=>p.u?p.u.down+p.u.up:0));ps.sort((a,b)=>((b.u&&b.u.down+b.u.up)||0)-((a.u&&a.u.down+a.u.up)||0)||a.i-b.i);const L=all?ps:ps.slice(0,8);tot.textContent=ps.length+' open'+(todayOf(n)?', '+bytes(todayOf(n))+' today':'');
-    const k=JSON.stringify([all,ps.length,L.map(p=>[p.raw,p.u&&[p.u.quota_limit,p.u.rate_limit,p.u.exceeded],blocked(p,cur)])]);if(k!==key){key=k;box.replaceChildren(h('div.pt.hd',null,h('span',null,'Port'),h('span.hs',null,tr('connsLabel')),h('span.r',null,tr('nowLabel')),h('span.r.o1',null,'Total'),h('span.hs',null,tr('shareQuota')),h('span')),...L.map(p=>{const c=h('span.n.hs'),r=h('span.r.n'),o=h('span.r.n.o1'),u=p.u,x=h('div.shl');const lim=u&&(u.quota_limit>0||u.rate_limit>0);const e=h('div.pt',null,tip(h('span.m.pn',null,h('b',null,p.here),p.exit!==p.here&&h('span.dim',null,' → '+p.exit),p.udp&&h('em',null,'udp'),blocked(p,cur)&&h('em.bad',null,'refused')),()=>portTip({...p,u:(S.ports[n]||[]).find(q=>q.port===p.here)||p.u},cur)),c,r,o,x,h('div.ra',null,ib('gauge','Limit port '+p.here,()=>limitPort(cur,p.here)),ib('more','More for port '+p.here,b=>menu(b.currentTarget,[['gauge','Speed limit or quota',()=>limitPort(cur,p.here)],u&&u.quota_limit>0&&['restart','Reset the quota',()=>resetQuota(cur,p.here)],ir&&['route','Move to another tunnel',()=>movePorts(cur)],['list','Edit all ports',()=>editPorts(cur)],null,['trash','Close this port',()=>removePort(cur,p),1]].filter(q=>q!==undefined)))));e.f=()=>{const v=portsOf(tun(n)||t).find(q=>q.raw===p.raw),w=v&&v.u;c.textContent=w?w.conns:'–';r.textContent=w?rate(w.rate_down)+' MB/s':'–';o.textContent=w?bytes(w.down+w.up):'–';if(!x.childElementCount){x.append(h('div.trk',null,h('i')),h('span.dim.n'))}const qx=w&&w.quota_limit>0,pc=qx?w.quota_used/w.quota_limit*100:w?(w.down+w.up)/big*100:0;x.firstChild.className='trk'+(qx?pc>=90?' hot':'':' g');x.firstChild.firstChild.style.width=Math.min(100,pc)+'%';x.lastChild.textContent=[qx&&bytes(w.quota_used)+' of '+bytes(w.quota_limit),lim&&w&&w.rate_limit>0&&'max '+mbit(w.rate_limit)].filter(Boolean).join(', ')};return e}),...(ps.length>8?[btn(all?tr('showTopPorts'):tr('showAllPorts',{n:ps.length}),'mt',()=>{all=!all;draw()})]:[]))}
+  const draw=()=>{const cur=tun(n)||t,ps=portsOf(cur).map((p,i)=>({...p,i})),big=Math.max(1,...ps.map(p=>p.u?p.u.down+p.u.up:0));ps.sort((a,b)=>((b.u&&b.u.down+b.u.up)||0)-((a.u&&a.u.down+a.u.up)||0)||a.i-b.i);const L=all?ps:ps.slice(0,8);
+    tot.replaceChildren(tr('portsOpenCount',{n:ps.length}),...(todayOf(n)?[' · ',...tr('todayAmount',{v:'\x01'}).split(/(\x01)/).map(s=>s==='\x01'?h('bdi.ltr',null,bytes(todayOf(n))):s)]:[]));
+    const k=JSON.stringify([all,ps.length,L.map(p=>[p.raw,p.u&&[p.u.quota_limit,p.u.rate_limit,p.u.exceeded],blocked(p,cur)])]);if(k!==key){key=k;box.replaceChildren(h('div.pt.hd',null,h('span',null,tr('portCol')),h('span.hs',null,tr('connsLabel')),h('span.r',null,tr('nowLabel')),h('span.r.o1',null,tr('totalCol')),h('span.hs',null,tr('shareQuota')),h('span')),...L.map(p=>{const c=h('span.n.hs'),r=h('span.r.n'),o=h('span.r.n.o1'),u=p.u,x=h('div.shl');const lim=u&&(u.quota_limit>0||u.rate_limit>0);const e=h('div.pt',null,tip(h('span.m.pn.ltr',{dir:'ltr'},h('b',null,p.here),p.exit!==p.here&&h('span.dim',null,' → '+p.exit),p.udp&&h('em',null,'udp'),blocked(p,cur)&&h('em.bad',null,tr('refusedTag'))),()=>portTip({...p,u:(S.ports[n]||[]).find(q=>q.port===p.here)||p.u},cur)),c,r,o,x,h('div.ra',null,ib('gauge',tr('portMenuLimit')+' '+p.here,()=>limitPort(cur,p.here)),ib('more','More for port '+p.here,b=>menu(b.currentTarget,[['gauge',tr('portMenuLimit'),()=>limitPort(cur,p.here)],u&&u.quota_limit>0&&['restart',tr('portMenuResetQuota'),()=>resetQuota(cur,p.here)],ir&&['route',tr('portMenuMove'),()=>movePorts(cur)],['list',tr('portMenuEditAll'),()=>editPorts(cur)],null,['trash',tr('portMenuClose'),()=>removePort(cur,p),1]].filter(q=>q!==undefined)))));e.f=()=>{const v=portsOf(tun(n)||t).find(q=>q.raw===p.raw),w=v&&v.u;c.textContent=w?w.conns:'–';r.textContent=w?rate(w.rate_down)+' MB/s':'–';o.textContent=w?bytes(w.down+w.up):'–';if(!x.childElementCount){x.append(h('div.trk',null,h('i')),h('span.dim'))}const qx=w&&w.quota_limit>0,pc=qx?w.quota_used/w.quota_limit*100:w?(w.down+w.up)/big*100:0;x.firstChild.className='trk'+(qx?pc>=90?' hot':'':' g');x.firstChild.firstChild.style.width=Math.min(100,pc)+'%';const parts=[];if(qx){const qtpl=tr('quotaRatio',{used:'\x01',limit:'\x02'}).split(/(\x01|\x02)/);parts.push(...qtpl.map(s=>s==='\x01'?h('bdi.ltr',null,bytes(w.quota_used)):s==='\x02'?h('bdi.ltr',null,bytes(w.quota_limit)):s))}if(lim&&w&&w.rate_limit>0){if(parts.length)parts.push(' · ');const rtpl=tr('maxRate',{v:'\x01'}).split(/(\x01)/);parts.push(...rtpl.map(s=>s==='\x01'?h('bdi.ltr',null,mbit(w.rate_limit)):s))}x.lastChild.replaceChildren(...parts)};return e}),...(ps.length>8?[btn(all?tr('showTopPorts'):tr('showAllPorts',{n:ps.length}),'mt',()=>{all=!all;draw()})]:[]))}
     box.querySelectorAll('.pt').forEach(e=>e.f&&e.f())};draw();const tick=()=>loadPorts(n,2500).then(x=>x&&!modal()&&draw());tick();const iv=setInterval(tick,3000);onLeave(()=>clearInterval(iv));
-  return[h('div.ch',null,h('h2',null,'Ports'),tot),box,h('div.add',null,inp,btn(tr('addBtn'),'',add,'plus')),err];
+  return[h('div.ch',null,h('h2',null,tr('portsTitle')),tot),box,h('div.add',null,inp,btn(tr('addBtn'),'',add,'plus')),err];
 }
 
-const MODES=[['balanced','Balanced: every carrier works'],['adaptive','Adaptive: ride the best one'],['active-backup','Backup: the next only on failure'],['replicate','Replicate: every datagram on all, for games']];
-const shade=(n,i)=>i?'color-mix(in srgb,'+colOf(n)+' '+[100,62,38,24][Math.min(i,3)]+'%,var(--track))':colOf(n);
-function linkCard(t){
-  const n=t.name,multi=legs(t)>1,box=h('div.lnkb');
-  const draw=async()=>{if(multi){const j=await get(P(n)+'/paths');if(!j)return box.replaceChildren(h('p.mut',null,'Could not read the carriers.'));const ps=j.paths||[],mode=j.mode||'balanced',one=mode==='adaptive'||mode==='active-backup',w=p=>p.alive&&!p.muted?mode==='replicate'?1:+(p.share||0):0;
-      box.replaceChildren(!ps.length?h('p.mut.pe',null,'The tunnel is not running, so there are no live numbers.'):h('div.legb',null,ps.map((p,i)=>w(p)>0&&tip(h('i',{css:{flex:w(p),background:shade(n,i)}}),()=>tb(p.name,p.share+' %',[{l:'Latency',v:(p.rtt||'–')+' ms'},{l:'Loss',v:(p.loss||0)+' %'}],'Share of this tunnel’s traffic.')))),...ps.map((p,i)=>{const s=+(p.share||0);return h('div.kv'+(p.muted?'.muted':''),null,h('span.lgn',null,h('i.d',{css:{color:p.alive&&!p.muted?shade(n,i):p.muted?'var(--dim)':'var(--red)'}}),h('b',null,p.name.replace(/-rev$/,'')),h('span.dim',null,/-rev$/.test(p.name)?tr('reverseLabel'):tr('directLabel'))),h('span.n.lgv',null,p.muted?'muted':!p.alive?h('span.badt',null,'down'):one?s>0?'carrying, '+p.rtt+' ms':'standby':(mode==='replicate'?'copy':s+' %')+(p.rtt?', '+p.rtt+' ms':''),ib('more','More for '+p.name,e=>menu(e.currentTarget,[[p.muted?'play':'stop',p.muted?'Use '+p.name+' again':'Mute '+p.name,()=>act(P(n)+'/mute',{body:{path:p.name,mute:!p.muted},quiet:true}).then(r=>{if(r){toast(p.name+(p.muted?' carries traffic again':' is muted, no restart needed'));setTimeout(draw,2500)}})],/-rev$/.test(p.name)&&ps.length>1&&['trash','Remove '+p.name,()=>toolOp(t,'delrev','Remove '+p.name+' from '+n+'?','The reverse leg is taken out on both servers. Both restart, so open connections drop for a few seconds.',{carrier:p.name}),1]].filter(Boolean)))))}),
-        !iran(t)?'':h('div.blk2',null,h('span.fl',null,'How they share the work'),pickOne(MODES,mode,m=>act(P(n)+'/bond-mode',{body:{mode:m},title:MODES.find(x=>x[0]===m)[1].split(':')[0]+' mode?',confirm:n+' restarts with it, so open connections drop for a few seconds.',ok:'Switch'}).then(r=>r?setTimeout(draw,4000):draw()),'How they share the work')))}
-    else{const c=h('span.n');live(()=>{const l=S.live[n]||{};c.textContent=isUp(t)?(l.rtt?l.rtt.toFixed(0)+' ms, ':'')+(l.loss||0).toFixed(1)+' % loss':'no link'});const top=h('div.kv',null,h('span.lgn',null,h('i.d',{css:{color:isUp(t)?colOf(n):'var(--dim)'}}),h('b',null,t.carrier||'–'),h('span.dim',null,t.reverse?tr('reverseLabel'):tr('directLabel'))),c);
-      const far=placeOf(t);box.replaceChildren(top,h('div.kv',null,h('span',null,tr('directionLabel')),h('span',null,(t.reverse===iran(t)?far:hereName())+' → '+(t.reverse===iran(t)?hereName():far))));if(t.peer)box.append(h('div.kv',null,h('span',null,iran(t)?tr('exitLabel'):'Address'),h('span.m',null,t.peer)));if(!iran(t))return;
-      const j=await get(P(n)+'/carriers'),rows=((j&&j.rows)||[]).map(r=>r.split('|')).filter(r=>r[0]==='ok').map(r=>({l:r[1],d:+r[2],u:+r[3],r:+r[4]})).sort((a,b)=>b.d-a.d),peak=Math.max(1,...rows.map(r=>r.d)),use=(j&&j.use)||[];
-      if(rows.length)box.append(h('div.blk2',null,h('div.flr',null,h('span.fl',null,'Other ways'),h('span.dim.n',null,'tested '+ago(j.at))),rows.filter(r=>!use.includes(r.l)).slice(0,4).map(r=>h('div.ow',null,h('b',{title:r.l},r.l),h('div.trk',null,h('i',{css:{width:r.d/peak*100+'%'}})),h('span.n',null,r.d.toFixed(1)+' MB/s'),btn('Use','',()=>useCarrier(n,[r.l])))),btn('All results','mt',()=>lastResults(n,j))));
-      else box.append(h('div.blk2.none',null,h('p.mut',null,'No carrier test on record. A test shows how fast every way to '+far+' is.'),btn(tr('testCarriers'),'',()=>askTest(n),'swap')))}};
-  draw();const iv=setInterval(()=>!modal()&&multi&&draw(),15000);onLeave(()=>clearInterval(iv));
-  return card('lnkc',multi?'Carriers together':tr('carrierLabel'),iran(t)&&t.paired&&!t.reverse&&!SHAPES.test(t.carrier||'')?btn(tr('addLeg'),'',()=>addRev(t),'plus'):null,box,kernRow(n));
+/* ================= animated bonded carriers flow visualizer ================= */
+function bondFlowCard(t){
+  const n=t.name,canEdit=iran(t),far=placeOf(t),hostIp=(S.ov&&S.ov.host&&S.ov.host.ip)||'';
+  const stage=h('div.bf-stage',{dir:'ltr'});
+  const wiresSvg=sv('svg',{class:'bf-wires','aria-hidden':'true'});
+  const legsCol=h('div.bf-legs');
+  const legsHdr=h('div.bf-legs-hd',null,h('span.bf-legs-title',null,h('span.ltr',null,far),t.peer?h('span.dim.mono',null,' · '+t.peer):null),h('span.bf-cnt',{dir:'auto'},''));
+  const legsList=h('div.bf-legs-list');
+  legsCol.append(legsHdr,legsList);
+
+  const modeDot=h('i.bf-mdot');
+  const modeLbl=h('span',null,'');
+  const modeChev=canEdit?ico('chev'):null;
+  const modePill=h('span.bf-mpill',null,modeDot,modeLbl,modeChev);
+  const applyChip=h('span.bf-applying',{hidden:true,dir:'auto'},spin(),h('span',null,tr('bondApplying')));
+  const downVal=h('b.mono',null,'0.00');
+  const upVal=h('b.mono',null,'0.00');
+  const sparkGradId='bfsp-'+Math.abs([...n].reduce((a,c)=>((a<<5)-a)+c.charCodeAt(0),0));
+  const sparkGrad=sv('linearGradient',{id:sparkGradId,x1:0,y1:0,x2:0,y2:1},sv('stop',{offset:'0%','stop-color':'#34d399','stop-opacity':'0.34'}),sv('stop',{offset:'100%','stop-color':'#34d399','stop-opacity':'0.02'}));
+  const sparkArea=sv('path',{fill:'url(#'+sparkGradId+')'});
+  const sparkLine=sv('path',{fill:'none',stroke:'#34d399','stroke-width':'1.6','stroke-linecap':'round','stroke-linejoin':'round'});
+  const sparkSvg=sv('svg',{viewBox:'0 0 220 44',preserveAspectRatio:'none',class:'bf-spark','aria-hidden':'true'},sv('defs',null,sparkGrad),sparkArea,sparkLine);
+
+  const entryEl=h(canEdit?'button.bf-entry':'div.bf-entry.readonly',canEdit?{type:'button','aria-haspopup':'menu','aria-expanded':'false',onclick:()=>openModePop()}:null,
+    h('div.bf-entry-top',null,h('span.bf-srv-row',null,h('i.bf-dot'+(isUp(t)?'.ok':'')),h('b.ltr',null,hereName())),modePill),
+    hostIp?h('div.bf-entry-ip.mono',null,hostIp):null,
+    h('div.bf-entry-spd',null,
+      h('div.bf-spd-main',null,h('span.bf-arr',null,'↓'),downVal,h('span.bf-unit',null,'MB/s')),
+      h('div.bf-spd-sub',null,h('span.bf-arr',null,'↑'),upVal,h('span.bf-unit',null,'MB/s'))),
+    applyChip,
+    sparkSvg,
+    canEdit?h('span.bf-hint',null,tr('bondClickHint')):null);
+
+  stage.append(entryEl,wiresSvg,legsCol);
+
+  const emptyMsg=h('p.mut.pe',{hidden:true},'');
+  let paths=[],liveMode='balanced',optimisticMode=null,switching=false;
+  const shownPct=new Map(),targetPct=new Map(),legMap=new Map(),wireMap=new Map();
+  let tweenRaf=0,syncTimers=[],openPop=null,closed=false;
+
+  const activeMode=()=>optimisticMode||liveMode||'balanced';
+  const curShares=()=>{
+    if(optimisticMode)return predictShares(paths,optimisticMode);
+    const mode=activeMode(),m=new Map();
+    if(mode==='replicate'){paths.forEach(p=>m.set(p.name,p.alive&&!p.muted?100:0));return m}
+    paths.forEach(p=>m.set(p.name,p.alive&&!p.muted?Math.max(0,Math.min(100,Math.round(Number(p.share)||0))):0));
+    return m;
+  };
+
+  function paintSpark(){
+    const pts=points([n],'d',120,4,mb).map(q=>q[1]);
+    const peak=Math.max(0.5,...pts)*1.15;
+    const W=220,H=44;
+    if(pts.length<2){sparkLine.setAttribute('d','');sparkArea.setAttribute('d','');return}
+    const xy=pts.map((v,i)=>[i/(pts.length-1)*W,H-4-(Math.max(0,v)/peak)*(H-10)]);
+    const line=xy.map((q,i)=>(i?'L':'M')+q[0].toFixed(1)+' '+q[1].toFixed(1)).join(' ');
+    sparkLine.setAttribute('d',line);
+    sparkArea.setAttribute('d',line+` L${W} ${H} L0 ${H} Z`);
+  }
+
+  live(()=>{
+    const l=S.live[n]||{};
+    const dn=mb(l.down||0),up=mb(l.up||0);
+    downVal.textContent=dn>=100?dn.toFixed(0):dn.toFixed(2);
+    upVal.textContent=up>=100?up.toFixed(0):up.toFixed(2);
+    const mode=activeMode();
+    legMap.forEach((rec,nm)=>{
+      const p=paths.find(x=>x.name===nm);if(!p||!p.alive||p.muted){rec.spdEl.textContent='–';return}
+      const sh=targetPct.get(nm)??0;
+      const frac=mode==='replicate'?1:sh/100;
+      rec.spdEl.textContent='↓ '+rate((l.down||0)*frac)+' MB/s';
+    });
+    paintSpark();
+  });
+
+  function startTween(){
+    cancelAnimationFrame(tweenRaf);
+    const startVals=new Map();
+    targetPct.forEach((v,k)=>startVals.set(k,shownPct.has(k)?shownPct.get(k):v));
+    const t0=performance.now(),dur=560;
+    const step=now=>{
+      if(closed)return;
+      const u=Math.min(1,(now-t0)/dur),ease=1-Math.pow(1-u,3);
+      targetPct.forEach((end,k)=>{
+        const st=startVals.get(k)??end,cur=st+(end-st)*ease;
+        shownPct.set(k,cur);
+        const rec=legMap.get(k);
+        if(rec)rec.pctEl.textContent=Math.round(cur)+'%';
+      });
+      if(u<1)tweenRaf=requestAnimationFrame(step);
+      else targetPct.forEach((end,k)=>shownPct.set(k,end));
+    };
+    tweenRaf=requestAnimationFrame(step);
+  }
+
+  let flowRaf=0,lastTs=performance.now(),syncPhase=0;
+  function layoutWires(){
+    if(closed||!stage.isConnected)return;
+    const sr=stage.getBoundingClientRect(),er=entryEl.getBoundingClientRect();
+    const W=Math.round(wiresSvg.getBoundingClientRect().width),H=Math.round(sr.height);
+    if(W<16||H<40||!paths.length){wiresSvg.replaceChildren();wireMap.clear();return}
+    wiresSvg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+    const mode=activeMode(),shares=curShares();
+    const entryCenter=(er.top-sr.top)+er.height/2;
+    const spread=Math.min(er.height*0.42,Math.max(0,(paths.length-1)*20));
+    const maxShare=Math.max(0,...paths.map(p=>shares.get(p.name)||0));
+    const activeN=paths.filter(p=>p.alive&&!p.muted).length;
+
+    const aliveNames=new Set(paths.map(p=>p.name));
+    for(const [nm,w] of wireMap)if(!aliveNames.has(nm)){w.g.remove();wireMap.delete(nm)}
+
+    paths.forEach((p,i)=>{
+      const rec=legMap.get(p.name);if(!rec)return;
+      const lr=rec.el.getBoundingClientRect();
+      const y0=paths.length===1?entryCenter:entryCenter-spread/2+(spread/(paths.length-1))*i;
+      const y1=(lr.top-sr.top)+lr.height/2;
+      const cx1=(W*0.44).toFixed(1),cx2=(W*0.56).toFixed(1);
+      const d=`M 0 ${y0.toFixed(1)} C ${cx1} ${y0.toFixed(1)}, ${cx2} ${y1.toFixed(1)}, ${W} ${y1.toFixed(1)}`;
+      const col=LEG_COLS[i%LEG_COLS.length];
+      const sh=shares.get(p.name)||0;
+      const isPrimary=p.alive&&!p.muted&&sh>0&&sh===maxShare;
+
+      let ribW=2.5,glowW=0,op=0.4,dash='none',showPulse=false,pDash='10 24',period=34,speed=0,sync=false,strokeCol=col;
+      if(!p.alive){
+        strokeCol='var(--red)';op=0.45;dash='4 6';
+      }else if(p.muted){
+        strokeCol='var(--dim)';op=0.35;dash='4 6';
+      }else if(mode==='active-backup'){
+        if(sh>0){ribW=19;glowW=28;op=0.96;showPulse=true;pDash='12 22';period=34;speed=84}
+        else{ribW=2.5;glowW=0;op=0.42;dash='6 6'}
+      }else if(mode==='replicate'){
+        ribW=14;glowW=22;op=0.94;showPulse=true;pDash='10 24';period=34;speed=60;sync=true;
+      }else if(mode==='adaptive'){
+        if(isPrimary&&activeN>0){ribW=Math.max(12,6+sh*0.16);glowW=26;op=0.98;showPulse=true;pDash='12 22';period=34;speed=78}
+        else if(sh>0){ribW=Math.max(4,3+sh*0.13);glowW=10;op=0.72;showPulse=true;pDash='7 24';period=31;speed=26}
+        else{ribW=2.5;glowW=0;op=0.4;dash='6 6'}
+      }else{
+        if(sh>0){ribW=Math.max(5,4+sh*0.18);glowW=ribW+8;op=0.9;showPulse=true;pDash='10 24';period=34;speed=Math.max(30,26+sh*0.8)}
+        else{ribW=2.5;glowW=0;op=0.38;dash='6 6'}
+      }
+
+      let wObj=wireMap.get(p.name);
+      if(!wObj){
+        const glow=sv('path',{class:'bf-glow',fill:'none','stroke-linecap':'round'});
+        const rib=sv('path',{class:'bf-ribbon',fill:'none','stroke-linecap':'round'});
+        const pulse=sv('path',{class:'bf-pulse',fill:'none','stroke-linecap':'round'});
+        const g=sv('g',null,glow,rib,pulse);
+        wiresSvg.append(g);
+        wObj={
+          g,glow,rib,pulse,
+          curRibW:ribW,targetRibW:ribW,
+          curGlowW:glowW,targetGlowW:glowW,
+          curOp:op,targetOp:op,
+          speed,period,offset:-(i*11),sync,showPulse
+        };
+        wireMap.set(p.name,wObj);
+        wObj.glow.style.strokeWidth=glowW+'px';
+        wObj.glow.style.opacity=glowW?'0.22':'0';
+        wObj.rib.style.strokeWidth=ribW+'px';
+        wObj.rib.style.opacity=String(op);
+      }else{
+        wObj.targetRibW=ribW;
+        wObj.targetGlowW=glowW;
+        wObj.targetOp=op;
+        wObj.speed=speed;
+        wObj.period=period;
+        wObj.sync=sync;
+        wObj.showPulse=showPulse;
+      }
+
+      [wObj.glow,wObj.rib,wObj.pulse].forEach(el=>el.setAttribute('d',d));
+      wObj.glow.setAttribute('stroke',strokeCol);
+      wObj.rib.setAttribute('stroke',strokeCol);
+      wObj.rib.setAttribute('stroke-dasharray',dash);
+      wObj.pulse.style.display=showPulse?'':'none';
+      wObj.pulse.setAttribute('stroke','#ffffff');
+      wObj.pulse.setAttribute('stroke-width',Math.max(2,Math.min(4.2,ribW*0.26)).toFixed(1)+'px');
+      wObj.pulse.setAttribute('stroke-dasharray',pDash);
+    });
+  }
+
+  function flowLoop(now){
+    if(closed)return;
+    flowRaf=requestAnimationFrame(flowLoop);
+    if(document.hidden||!stage.isConnected){lastTs=now;return}
+    const dt=Math.min(0.05,Math.max(0,(now-lastTs)/1000));
+    lastTs=now;
+    const boost=1+Math.min(1.4,mb((S.live[n]||{}).down||0)/10);
+    const lerpK=1-Math.exp(-8*dt);
+    syncPhase-=60*boost*dt;
+    if(syncPhase<-34000)syncPhase%=3400;
+    wireMap.forEach(wObj=>{
+      wObj.curRibW+=(wObj.targetRibW-wObj.curRibW)*lerpK;
+      wObj.curGlowW+=(wObj.targetGlowW-wObj.curGlowW)*lerpK;
+      wObj.curOp+=(wObj.targetOp-wObj.curOp)*lerpK;
+      wObj.rib.style.strokeWidth=wObj.curRibW.toFixed(2)+'px';
+      wObj.rib.style.opacity=wObj.curOp.toFixed(3);
+      wObj.glow.style.strokeWidth=wObj.curGlowW.toFixed(2)+'px';
+      wObj.glow.style.opacity=wObj.curGlowW>0.5?'0.22':'0';
+      if(wObj.showPulse){
+        if(wObj.sync){
+          wObj.pulse.setAttribute('stroke-dashoffset',(syncPhase%wObj.period).toFixed(2));
+        }else{
+          wObj.offset-=wObj.speed*boost*dt;
+          if(wObj.offset<-wObj.period*100)wObj.offset%=wObj.period;
+          wObj.pulse.setAttribute('stroke-dashoffset',wObj.offset.toFixed(2));
+        }
+      }
+    });
+  }
+
+  function renderState(){
+    const mode=activeMode(),md=modeMeta(mode),shares=curShares();
+    const activeN=paths.filter(p=>p.alive&&!p.muted).length;
+    const maxShare=Math.max(0,...paths.map(p=>shares.get(p.name)||0));
+    modeDot.style.background=md.col;
+    modeLbl.textContent=tr(md.nameKey);
+    modePill.style.setProperty('--mcol',md.col);
+    sparkLine.setAttribute('stroke',md.col);
+    sparkGrad.firstChild.setAttribute('stop-color',md.col);
+    sparkGrad.lastChild.setAttribute('stop-color',md.col);
+    applyChip.hidden=!switching;
+    stage.dataset.mode=mode;
+    legsHdr.lastChild.textContent=tr('bondLegsCount',{n:paths.length});
+
+    if(!paths.length){
+      stage.hidden=true;emptyMsg.hidden=false;emptyMsg.textContent=tr('bondNotRunning');return;
+    }
+    stage.hidden=false;emptyMsg.hidden=true;
+
+    const keepNames=new Set(paths.map(p=>p.name));
+    for(const [nm,rec] of legMap)if(!keepNames.has(nm)){rec.el.remove();legMap.delete(nm)}
+
+    paths.forEach((p,i)=>{
+      const col=LEG_COLS[i%LEG_COLS.length];
+      const sh=shares.get(p.name)||0;
+      const isPrimary=p.alive&&!p.muted&&sh>0&&sh===maxShare;
+      let rec=legMap.get(p.name);
+      if(!rec){
+        const dot=h('i.bf-ldot');
+        const dirTag=h('span.bf-dir',null,/-rev$/.test(p.name)?tr('reverseLabel'):tr('directLabel'));
+        const rttEl=h('span.bf-rtt.mono');
+        const moreBtn=ib('more','More for '+p.name,e=>{
+          const cur=paths.find(x=>x.name===p.name)||p;
+          menu(e.currentTarget,[
+            [cur.muted?'play':'stop',cur.muted?tr('bondUnmuteLeg',{name:cur.name}):tr('bondMuteLeg',{name:cur.name}),()=>act(P(n)+'/mute',{body:{path:cur.name,mute:!cur.muted},quiet:true}).then(r=>{if(r){toast(cur.muted?tr('bondUnmutedToast',{name:cur.name}):tr('bondMutedToast',{name:cur.name}));setTimeout(fetchPaths,1600)}})],
+            /-rev$/.test(cur.name)&&paths.length>1&&['trash',tr('bondRemoveLeg',{name:cur.name}),()=>toolOp(t,'delrev','Remove '+cur.name+' from '+n+'?','The reverse leg is taken out on both servers. Both restart, so open connections drop for a few seconds.',{carrier:cur.name}),1]
+          ].filter(Boolean));
+        });
+        const pctEl=h('b.bf-pct.mono',null,sh+'%');
+        const spdEl=h('span.bf-leg-spd.mono',null,'–');
+        const lossEl=h('span.bf-loss.mono',{hidden:true});
+        const badgeEl=h('span.bf-badge');
+        const barFill=h('i');
+        const el=h('div.bf-leg',{'data-leg':p.name,css:{'--leg-col':col}},
+          h('div.bf-leg-top',null,
+            h('span.bf-leg-name',null,dot,h('b.ltr',null,p.name.replace(/-rev$/,'')),dirTag),
+            h('span.bf-leg-rt',null,rttEl,moreBtn)),
+          h('div.bf-leg-mid',null,pctEl,h('div.bf-leg-meta',null,spdEl,lossEl),badgeEl),
+          h('div.bf-bar',null,barFill));
+        rec={el,dot,rttEl,pctEl,spdEl,lossEl,badgeEl,barFill};
+        legMap.set(p.name,rec);
+        shownPct.set(p.name,sh);
+      }
+      if(legsList.children[i]!==rec.el)legsList.insertBefore(rec.el,legsList.children[i]||null);
+      rec.el.style.setProperty('--leg-col',col);
+      rec.el.classList.toggle('muted',!!p.muted);
+      rec.el.classList.toggle('down',!p.alive);
+      rec.el.classList.toggle('standby',p.alive&&!p.muted&&sh===0);
+      rec.el.classList.toggle('primary',isPrimary&&(mode==='adaptive'||mode==='active-backup'));
+      rec.rttEl.textContent=fmtRtt(p.rtt);
+      const lossV=Number(p.loss)||0;
+      rec.lossEl.hidden=lossV<=0;
+      rec.lossEl.textContent=lossV.toFixed(1)+'% loss';
+
+      let bTxt=tr('bondActive'),bCls='active';
+      if(!p.alive){bTxt=tr('bondDown');bCls='down'}
+      else if(p.muted){bTxt=tr('bondMuted');bCls='muted'}
+      else if(mode==='replicate'){bTxt=tr('bondReplicated',{n:activeN});bCls='rep'}
+      else if(mode==='active-backup'){bTxt=sh>0?tr('bondPrimary'):tr('bondStandby');bCls=sh>0?'pri':'stb'}
+      else if(mode==='adaptive'){bTxt=isPrimary?tr('bondPrimary'):sh>0?tr('bondActive'):tr('bondStandby');bCls=isPrimary?'pri':sh>0?'active':'stb'}
+      rec.badgeEl.textContent=bTxt;
+      rec.badgeEl.className='bf-badge '+bCls;
+      rec.barFill.style.width=sh+'%';
+      targetPct.set(p.name,sh);
+    });
+    startTween();
+    const l=S.live[n]||{};
+    legMap.forEach((rec,nm)=>{
+      const p=paths.find(x=>x.name===nm);if(!p||!p.alive||p.muted){rec.spdEl.textContent='–';return}
+      const sh=targetPct.get(nm)??0,frac=mode==='replicate'?1:sh/100;
+      rec.spdEl.textContent='↓ '+rate((l.down||0)*frac)+' MB/s';
+    });
+    requestAnimationFrame(layoutWires);
+  }
+
+  function closePop(){
+    if(openPop){try{openPop.hidePopover()}catch(e){}openPop.remove();openPop=null}
+    entryEl.setAttribute('aria-expanded','false');
+  }
+
+  async function switchMode(m){
+    closePop();
+    const prevLive=liveMode;
+    if(m===activeMode())return;
+    optimisticMode=m;switching=true;renderState();
+    const r=await act(P(n)+'/bond-mode',{body:{mode:m},quiet:true});
+    if(!r){
+      optimisticMode=null;liveMode=prevLive;switching=false;renderState();return;
+    }
+    toast(tr('bondSwitched',{mode:tr(modeMeta(m).nameKey)}));
+    syncTimers.forEach(clearTimeout);
+    syncTimers=[2000,4000,7000,11000].map(ms=>setTimeout(()=>{if(!closed)fetchPaths(m)},ms));
+  }
+
+  function openModePop(){
+    if(!canEdit)return;
+    if(openPop){closePop();return}
+    const cur=activeMode();
+    const pop=h('div.bf-pop.menu',{popover:'auto',role:'menu'},
+      h('div.bf-pop-hd',null,tr('bondModeTitle')),
+      BOND_MODES.map(md=>h('button.bf-mopt'+(md.id===cur?'.sel':''),{type:'button',role:'menuitemradio','aria-checked':md.id===cur,onclick:()=>switchMode(md.id)},
+        h('i.bf-mdot',{css:{background:md.col}}),
+        h('span.bf-mopt-tx',null,h('b',null,tr(md.nameKey)),h('span',null,tr(md.descKey))),
+        md.id===cur?ico('check'):h('span.bf-chk-sp'))),
+      h('div.bf-pop-ft',null,tr('bondModeRestartNote')));
+    pop.addEventListener('toggle',e=>{if(e.newState==='closed'){if(openPop===pop)openPop=null;entryEl.setAttribute('aria-expanded','false');setTimeout(()=>pop.remove(),0)}});
+    document.body.append(pop);
+    openPop=pop;
+    pop.showPopover();
+    const r=entryEl.getBoundingClientRect(),pw=pop.offsetWidth||280,ph=pop.offsetHeight||240;
+    let left=r.right+12;
+    if(left+pw>innerWidth-8)left=Math.max(8,Math.min(innerWidth-pw-8,r.left));
+    let top=r.top;
+    if(r.right+12+pw>innerWidth-8)top=r.bottom+8;
+    if(top+ph>innerHeight-8)top=Math.max(8,innerHeight-ph-8);
+    pop.style.left=left+'px';
+    pop.style.top=top+'px';
+    entryEl.setAttribute('aria-expanded','true');
+  }
+
+  async function fetchPaths(expectMode){
+    const j=await get(P(n)+'/paths');
+    if(closed)return;
+    if(!j){if(!paths.length){stage.hidden=true;emptyMsg.hidden=false;emptyMsg.textContent=tr('bondReadErr')}return}
+    paths=j.paths||[];
+    liveMode=j.mode||'balanced';
+    if(optimisticMode&&liveMode===optimisticMode){optimisticMode=null;switching=false;syncTimers.forEach(clearTimeout);syncTimers=[]}
+    else if(expectMode&&liveMode===expectMode){optimisticMode=null;switching=false}
+    renderState();
+  }
+
+  let ro=null;
+  if(typeof ResizeObserver!=='undefined'){
+    ro=new ResizeObserver(()=>layoutWires());
+    ro.observe(stage);
+  }
+  fetchPaths();
+  paintSpark();
+  flowRaf=requestAnimationFrame(flowLoop);
+  const iv=setInterval(()=>{if(!document.hidden&&!modal())fetchPaths()},5000);
+  onLeave(()=>{
+    closed=true;clearInterval(iv);cancelAnimationFrame(tweenRaf);cancelAnimationFrame(flowRaf);
+    syncTimers.forEach(clearTimeout);if(ro)ro.disconnect();closePop();
+  });
+
+  return card('c12 bf-card',[tr('bondedCarriersTitle'),small(tr('bondLegsCount',{n:legs(t)}))],
+    canEdit&&t.paired&&!t.reverse&&!SHAPES.test(t.carrier||'')?btn(tr('addLeg'),'',()=>addRev(t),'plus'):null,
+    stage,emptyMsg,kernRow(n));
 }
-function kernRow(n){const v=h('span'),why=h('p.mut'),b=h('div.blk2',null,h('div.kv',null,h('span',null,'Linux forwarding'),v),why);live(()=>{const l=S.live[n]||{};b.hidden=!l.kf;v.textContent=l.kf||'';why.hidden=!l.kf_why;why.textContent=l.kf_why?l.kf_why[0].toUpperCase()+l.kf_why.slice(1)+'.':''});return b}
-function logCard(n){const box=h('div.log',{tabindex:0,'aria-label':'Log of '+n});let warn=false,L=[];const draw=()=>{const at=box.scrollTop+box.clientHeight>=box.scrollHeight-12,l=warn?L.filter(x=>/warn|error|fail|refus|timeout|lost|down/i.test(x)):L;box.replaceChildren(...(l.length?l.map(x=>h('div'+(/warn|error|fail|refus|timeout|lost/i.test(x)?'.w':''),null,x)):[h('div.dim',null,warn?'No warnings in the last 200 lines.':'The log is empty.')]));if(at||!box.scrollTop)box.scrollTop=box.scrollHeight};
-  const load=()=>get(P(n)+'/logs?n=200').then(j=>{if(j&&!getSelection().toString()){L=j.lines||[];draw()}else if(!j)box.textContent='Could not read the log.'});load();const iv=setInterval(()=>!document.hidden&&load(),5000);onLeave(()=>clearInterval(iv));return card('logc',[tr('logsTitle'),small('200')],h('div.lrt',null,seg([['all',tr('logsAll')],['w',tr('logsWarnings')]],'all',k=>{warn=k==='w';draw()},'Lines'),ib('copy',tr('copyLog'),()=>navigator.clipboard.writeText(L.join('\n')).then(()=>toast('Copied'),()=>toastErr('The browser blocked the clipboard.')))),box)}
+
+function linkCard(t){
+  const n=t.name,box=h('div.lnkb');
+  const draw=async()=>{const c=h('span.n');live(()=>{const l=S.live[n]||{};c.textContent=isUp(t)?(l.rtt?l.rtt.toFixed(0)+' ms, ':'')+(l.loss||0).toFixed(1)+' % loss':tr('noLinkSub')});const top=h('div.kv',null,h('span.lgn',null,h('i.d',{css:{color:isUp(t)?colOf(n):'var(--dim)'}}),h('b.ltr',null,t.carrier||'–'),h('span.dim',null,t.reverse?tr('reverseLabel'):tr('directLabel'))),c);
+    const far=placeOf(t);box.replaceChildren(top,h('div.kv',null,h('span',null,tr('directionLabel')),h('span.ltr',null,(t.reverse===iran(t)?far:hereName())+' → '+(t.reverse===iran(t)?hereName():far))));if(t.peer)box.append(h('div.kv',null,h('span',null,iran(t)?tr('exitLabel'):'Address'),h('span.m',null,t.peer)));if(!iran(t))return;
+    const j=await get(P(n)+'/carriers'),rows=((j&&j.rows)||[]).map(r=>r.split('|')).filter(r=>r[0]==='ok').map(r=>({l:r[1],d:+r[2],u:+r[3],r:+r[4]})).sort((a,b)=>b.d-a.d),peak=Math.max(1,...rows.map(r=>r.d)),use=(j&&j.use)||[];
+    if(rows.length)box.append(h('div.blk2',null,h('div.flr',null,h('span.fl',null,tr('otherWays')),h('span.dim',null,tr('testedAgo',{ago:ago(j.at)}))),rows.filter(r=>!use.includes(r.l)).slice(0,4).map(r=>h('div.ow',null,h('b.ltr',{title:r.l},r.l),h('div.trk',null,h('i',{css:{width:r.d/peak*100+'%'}})),h('span.n',null,r.d.toFixed(1)+' MB/s'),btn(tr('useBtn'),'',()=>useCarrier(n,[r.l])))),btn(tr('allResults'),'mt',()=>lastResults(n,j))));
+    else box.append(h('div.blk2.none',null,h('p.mut',null,tr('noCarrierTest',{far})),btn(tr('testCarriers'),'',()=>askTest(n),'swap')))};
+  draw();
+  return card('lnkc',tr('carrierLabel'),iran(t)&&t.paired&&!t.reverse&&!SHAPES.test(t.carrier||'')?btn(tr('addLeg'),'',()=>addRev(t),'plus'):null,box,kernRow(n));
+}
+function kernRow(n){const v=h('span'),why=h('p.mut'),b=h('div.blk2',null,h('div.kv',null,h('span',null,tr('linuxForwarding')),v),why);live(()=>{const l=S.live[n]||{};b.hidden=!l.kf;v.textContent=l.kf||'';why.hidden=!l.kf_why;why.textContent=l.kf_why?l.kf_why[0].toUpperCase()+l.kf_why.slice(1)+'.':''});return b}
+function logCard(n){const box=h('div.log',{tabindex:0,'aria-label':'Log of '+n});let warn=false,L=[];const draw=()=>{const at=box.scrollTop+box.clientHeight>=box.scrollHeight-12,l=warn?L.filter(x=>/warn|error|fail|refus|timeout|lost|down/i.test(x)):L;box.replaceChildren(...(l.length?l.map(x=>h('div'+(/warn|error|fail|refus|timeout|lost/i.test(x)?'.w':''),null,x)):[h('div.dim',null,warn?tr('logNoWarnings'):tr('logEmpty'))]));if(at||!box.scrollTop)box.scrollTop=box.scrollHeight};
+  const load=()=>get(P(n)+'/logs?n=200').then(j=>{if(j&&!getSelection().toString()){L=j.lines||[];draw()}else if(!j)box.textContent=tr('logReadErr')});load();const iv=setInterval(()=>!document.hidden&&load(),5000);onLeave(()=>clearInterval(iv));return card('logc',[tr('logsTitle'),small('200')],h('div.lrt',null,seg([['all',tr('logsAll')],['w',tr('logsWarnings')]],'all',k=>{warn=k==='w';draw()},'Lines'),ib('copy',tr('copyLog'),()=>navigator.clipboard.writeText(L.join('\n')).then(()=>toast('Copied'),()=>toastErr('The browser blocked the clipboard.')))),box)}
 
 /* ================= settings of one tunnel ================= */
 export const edits={n:0};

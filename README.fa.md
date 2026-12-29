@@ -132,3 +132,16 @@ RIFT_SIGN_KEY=/path/to/rift-release-signing.pem sh build.sh
 منتشرشده تحت مجوز [MIT](LICENSE). بخش‌های MPL-2.0 برگرفته از Project X (`XTLS/REALITY` و `XTLS/Xray-core`) در مسیر `internal/xtls/` و وابستگی `github.com/xtls/reality` در [NOTICE](NOTICE) و [internal/xtls/UPSTREAM.md](internal/xtls/UPSTREAM.md) مستند شده‌اند.
 
 > برگرفته از پروژه متن‌باز [WatTunnel](https://github.com/JohnWatsoon/WatTunnel) (مجوز MIT)، بازطراحی و توسعه‌یافته توسط [KarizTun](https://github.com/kariztun).
+
+---
+
+## حمایت مالی (Donate)
+
+اگر Rift برایتان مفید است، می‌توانید از توسعه‌ی آن حمایت کنید:
+
+| ارز | شبکه | آدرس کیف پول |
+| :--- | :--- | :--- |
+| **USDT** | BEP20 | `0xfe6734aa8679e9b0baca3e0c4b366027eba1d6e3` |
+| **TRX** | TRC20 | `TS2M1YmnyYVYRAwHm8cbJaqYVoqhUovjQZ` |
+| **LTC** | Litecoin | `ltc1qta9cars9qspemf8xsswj4k0gkfas03z77knj39` |
+| **BNB** | BEP20 | `0xfe6734aa8679e9b0baca3e0c4b366027eba1d6e3` |

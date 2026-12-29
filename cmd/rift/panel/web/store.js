@@ -1,5 +1,6 @@
 // Everything the pages read: the API, the live stream, the job list, and what a tunnel's state means.
 import {$,sum,toast,ask,tickLive,store,syncClock} from './ui.js';
+import {t as tr} from './i18n.js';
 export const S={me:null,ov:null,ovSeq:0,live:{},hist:{},t:0,on:false,es:null,busy:{},jobs:[],job:{},jobsAt:0,lastTest:null,hosts:{}};
 export const enc=encodeURIComponent;
 /* what other modules hand in, so that this one needs none of them */
@@ -45,8 +46,8 @@ export const hereName=()=>cityOf(S.ov&&S.ov.host.ip)||(S.ov&&S.ov.host.name)||'h
 export const blockedOf=n=>{for(const k of (S.ov&&S.ov.kharej)||[])if(k.blocked&&k.blocked[n])return k.blocked[n];return ''};
 /* [class, words]: never Up before the tunnel says so */
 export function statusOf(t){const l=S.live[t.name];if(S.busy[t.name])return['slow',S.busy[t.name]];
-  if(!t.active)return t.enabled?['down','Down']:['off','Stopped'];if(!l)return['off','Checking'];if(l.metrics&&!l.alive)return['down','No link'];
-  if(blockedOf(t.name))return['slow','Ports refused'];if(l.loss>=5)return['slow','Lossy'];return['up','Up']}
+  if(!t.active)return t.enabled?['down',tr('statusDown')]:['off',tr('stopped')];if(!l)return['off',tr('checking')];if(l.metrics&&!l.alive)return['down',tr('noLinkSub')];
+  if(blockedOf(t.name))return['slow',tr('portsRefused')];if(l.loss>=5)return['slow',tr('lossy')];return['up',tr('statusUp')]}
 export const isUp=t=>['up','slow'].includes(statusOf(t)[0])&&!S.busy[t.name]&&t.active;
 /* the management channel lost its hello: it retries by itself and the tunnels keep forwarding */
 export const reconnecting=k=>!k.online&&/pairing hello/.test(k.error||'');

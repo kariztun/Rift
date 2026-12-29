@@ -122,7 +122,7 @@ function tuneView(b,j){
 /* ================= steps, token box, job body ================= */
 function stepView(b){const box=h('div.srs');b.append(box);return(p,j)=>{let L=p?p.say.slice(-7):[];const run=j.state==='running';if(j.state==='failed'&&L.length>1&&/^error/i.test(L[L.length-1]))L=L.slice(0,-1);if(!L.length)L=[run?'Starting':'It ended before it printed anything.'];const old=[...box.children];while(old.length&&old[0].t!==L[0]&&old.some(o=>o.t===L[0]))old.shift().remove();if(old.length&&old[0].t!==L[0]){old.forEach(o=>o.remove());old.length=0}
   L.forEach((l,i)=>{const last=i===L.length-1,st=last&&run?'now':last&&j.state!=='done'&&!(p&&p.say[p.say.length-1]!==l)?'bad':'ok';let r=old[i];if(r&&r.t!==l){r.remove();r=null}if(!r){r=h('div.sr',null,h('span.cs'),h('span',null,says(l)));r.t=l;box.insertBefore(r,box.children[i]||null)}if(r.k!==st){r.k=st;r.className='sr '+st;r.firstChild.replaceChildren(st==='now'?spin():ico(st==='ok'?'check':'x'))}});while(box.childElementCount>L.length)box.lastChild.remove()}}
-export function tokenBox(tok,svg){const t=h('textarea.in',{rows:3,readonly:true,'aria-label':'Token'});t.value=tok;const q=h('div.qr',{'aria-label':'QR code of the token'});if(svg){const d=new DOMParser().parseFromString(svg,'image/svg+xml').documentElement;if(d.nodeName==='svg')q.append(document.importNode(d,true))}return h('div.tokb'+(svg?'.q':''),null,svg&&q,h('div',null,t,h('div.wb',null,btn('Copy the token','pri',()=>copy(tok),'copy')),h('p.hint',null,'It holds the key. Anyone who has it can use this tunnel.')))}
+export function tokenBox(tok,svg){const t=h('textarea.in.ltr',{rows:3,dir:'ltr',readonly:true,'aria-label':'Token'});t.value=tok;const q=h('div.qr',{'aria-label':'QR code of the token'});if(svg){const d=new DOMParser().parseFromString(svg,'image/svg+xml').documentElement;if(d.nodeName==='svg')q.append(document.importNode(d,true))}return h('div.tokb'+(svg?'.q':''),null,svg&&q,h('div',null,t,h('div.wb',null,btn('Copy the token','pri',()=>copy(tok),'copy')),h('p.hint',null,'It holds the key. Anyone who has it can use this tunnel.')))}
 
 function jobBody(j){
   const bd=h('div.jv.k-'+j.kind,{'data-job':j.id}),lg=h('div.log'),bar=h('div.jbar',null,h('i')),pl=h('span'),inf=h('span.mut.n'),end=h('div.jend'),f1=h('details.mo',null,h('summary',null,'Full log'),lg);
@@ -169,7 +169,7 @@ export const runTest=(n,body)=>watch(n,'retest')?null:act('links/'+enc(n)+'/rete
 export function askTest(n){const p=testPick(),err=h('p.err',{role:'alert'});const d=dlg('w',h('h2',null,'Test the carriers of '+n),h('p.mut.p6',null,'The fastest one is used when the test ends. Then you can switch or bond them.'),p,err,fx(btn(tr('cancel'),'',()=>d.close()),btn('Start the test','pri',()=>{if(err.textContent=p.wrong())return;d.close();return runTest(n,p.value())})))}
 export function tool(o){
   const l=h('b',null,o.label),s=h('span.n'),ic=h('span.ti2',null,ico(o.icon)),b=h('button.tool',{type:'button',disabled:!!o.off,onclick:()=>{const j=o.kind&&running().find(x=>jobTunnel(x)===o.t&&x.kind===o.kind);j?openJob(j.id):o.run()}},ic,h('span.tx',null,l,s));let on=null;
-  const f=()=>{const j=o.kind&&running().find(x=>jobTunnel(x)===o.t&&x.kind===o.kind),p=j?pct(j):null,la=o.kind&&S.jobs.find(x=>x.state!=='running'&&x.kind===o.kind&&jobTunnel(x)===o.t);b.style.setProperty('--p',j?(p==null?8:p)+'%':'0%');b.classList.toggle('on',!!j);s.textContent=j?(p==null?'running, watch':p+' %, watch'):o.sub||(la?la.state==='done'?result(la).split(/ down,|, /)[0].replace(' chosen',''):'failed last time':'never run');if(on!==!!j){on=!!j;ic.replaceChildren(j?spin():ico(o.icon))}};
+  const f=()=>{const j=o.kind&&running().find(x=>jobTunnel(x)===o.t&&x.kind===o.kind),p=j?pct(j):null,la=o.kind&&S.jobs.find(x=>x.state!=='running'&&x.kind===o.kind&&jobTunnel(x)===o.t);b.style.setProperty('--p',j?(p==null?8:p)+'%':'0%');b.classList.toggle('on',!!j);s.textContent=j?(p==null?tr('runningWatch'):tr('pctWatch',{p})):o.sub||(la?la.state==='done'?result(la).split(/ down,|, /)[0].replace(' chosen',''):tr('failedLastTime'):tr('neverRun'));if(on!==!!j){on=!!j;ic.replaceChildren(j?spin():ico(o.icon))}};
   f();if(o.kind)onLeave(onJobs(f));
   return tip(b,()=>{const la=o.kind&&S.jobs.find(x=>x.state!=='running'&&x.kind===o.kind&&jobTunnel(x)===o.t);return tb(o.label,null,[],o.desc+(la?' Last: '+result(la)+', '+when(la.started)+'.':''))});
 }
@@ -186,7 +186,7 @@ export function jobList(pickF,n,o={}){
   const f=()=>{const L=S.jobs.filter(pickF).slice(0,n),k=L.map(j=>j.id).join();if(k!==key){key=k;box.replaceChildren(...(L.length?L.map(j=>jrow(j,o.row&&o.row(j))):[h('p.mut.pe',null,o.empty||tr('noJobsYet'))]))}else box.querySelectorAll('.jr').forEach(r=>r.up())};
   f();onLeave(onJobs(f));box.redo=()=>{key=null;f()};return box;
 }
-export const jobsCard=(c,t,n=t?5:6)=>card(c,[t?'Jobs of this tunnel':tr('jobs'),small('latest')],btn(tr('allJobs'),'',()=>go('jobs')),jobList(j=>!t||jobTunnel(j)===t,n));
+export const jobsCard=(c,t,n=t?5:6)=>card(c,[t?tr('jobsOfTunnel'):tr('jobs'),small(tr('latestLabel'))],btn(tr('allJobs'),'',()=>go('jobs')),jobList(j=>!t||jobTunnel(j)===t,n));
 
 function jdeckCard(j,selected,onPick){
   const resEl=h('span'),tmEl=h('small.mono'),pillEl=h('span'),icEl=h('span.jcard-ic');

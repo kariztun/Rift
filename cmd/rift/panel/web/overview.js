@@ -169,7 +169,7 @@ function jobsRailCard() {
 function latencyBento(T) {
   const avgEl = h('div.b-num.num', null, '–', h('span', null, 'ms'));
   const cols = T.slice(0, 4);
-  const hd = [h('span.lat-hd.first', null, 'vs. avg'), ...cols.map(x => h('span.lat-hd.mono', null, x.name))];
+  const hd = [h('span.lat-hd.first', null, t('vsAvg')), ...cols.map(x => h('span.lat-hd.mono', null, x.name))];
   const p50Els = cols.map(() => h('span.lat-v', null, '–'));
   const p95Els = cols.map(() => h('span.lat-v', null, '–'));
   const rows = [
@@ -213,7 +213,7 @@ function trafficBento(T) {
     h('div.b-num.num', null, parts[0] || '0', h('span', null, parts[1] || 'B')),
     h('div.trf-stats', { dir: 'ltr', css: { 'grid-template-columns': 'repeat(' + (topT.length + 1) + ', minmax(0, 1fr))' } },
       ...topT.map(x => h('div.trf-s', null, h('b', null, bytes(x.b)), h('span.up', null, x.name))),
-      h('div.trf-s', null, h('b', null, bytes(totalToday)), h('span.dn', null, 'total'))),
+      h('div.trf-s', null, h('b', null, bytes(totalToday)), h('span.dn', null, t('totalCol')))),
     h('div.trf-bars', { dir: 'ltr', 'aria-hidden': 'true' },
       vals.map((v, i) => {
         const pct = v ? Math.max(10, Math.round((v / maxV) * 100)) : 8;
