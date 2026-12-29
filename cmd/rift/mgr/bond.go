@@ -132,6 +132,9 @@ func bondAddReverse(n, c string, say func(string)) error {
 		for _, x := range tinfo(n).Cars {
 			if x.Name == leg && x.Alive == "true" {
 				say("The " + leg + " leg is up: " + n + " now runs on " + Cfg(n, "carrier") + ".")
+				if !atDeferTrim {
+					syncKharejAutoTrim(n)
+				}
 				return nil
 			}
 		}
@@ -171,6 +174,9 @@ func bondDelReverse(n, leg string) error {
 	}
 	port := strings.Trim(portOf(Cfg(n, "listen-"+leg)), `"`)
 	bondRevUndoHere(n, leg, strings.Join(slices.DeleteFunc(legs, func(l string) bool { return l == leg }), "+"), port)
+	if !atDeferTrim {
+		syncKharejAutoTrim(n)
+	}
 	return nil
 }
 

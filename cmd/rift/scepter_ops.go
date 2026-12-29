@@ -109,16 +109,18 @@ type fileScepterOps struct {
 
 	// Phase D (update orchestration) seams — nil falls back to the production implementation, so a
 	// struct-literal test can stub one seam without rebuilding the rest (the phase C convention).
-	updRunning atomic.Bool // one update at a time per process (the journal replay of a retried id never reaches here)
-	updRun     string      // the running (or last accepted) update.run command id
-	updGrace   time.Duration
-	exePath    func() (string, error)              // the swap target; nil = os.Executable + EvalSymlinks
-	updFetch   func(dir, to string) error          // stage a verified release into dir (rift.new)
-	updProbe   func(newBin string) (string, error) // sanity-run the staged binary; returns its -version
-	updLaunch  func(stage, bin string) error       // hand the job to systemd (production: systemd-run)
-	updPrevVer func(prev string) string            // -version of the rift.prev binary ("" when it will not run)
-	autoIPRun  func(name, ip string) error         // test seam for auto-ip child invocation
-	launchRun  func(argv ...string) error          // test seam for launchManager
+	updRunning    atomic.Bool // one update at a time per process (the journal replay of a retried id never reaches here)
+	updRun        string      // the running (or last accepted) update.run command id
+	updGrace      time.Duration
+	exePath       func() (string, error)              // the swap target; nil = os.Executable + EvalSymlinks
+	updFetch      func(dir, to string) error          // stage a verified release into dir (rift.new)
+	updProbe      func(newBin string) (string, error) // sanity-run the staged binary; returns its -version
+	updLaunch     func(stage, bin string) error       // hand the job to systemd (production: systemd-run)
+	updPrevVer    func(prev string) string            // -version of the rift.prev binary ("" when it will not run)
+	autoIPRun     func(name, ip string) error         // test seam for auto-ip child invocation
+	autoTrimRun   func(name string, direct, reverse, ext []string, keepParent bool) (mgr.TrimResult, error)
+	autoReopenRun func(name string) error
+	launchRun     func(argv ...string) error // test seam for launchManager
 }
 
 // scepterProbe is one live probe listener: a short-lived server unit (NAME = the probe id) that exists only so
@@ -405,6 +407,122 @@ func (o *fileScepterOps) AutoReverse(name, ip string) (map[string]any, int) {
 	}
 	o.logf("scepter ops: auto.reverse kicked %s-r for %s", name, cleanIP)
 	return map[string]any{"name": name, "iranip": cleanIP, "restarted": true}, rift.CodeOK
+}
+
+// AutoTrim: auto.trim {name, direct?, reverse?, ext?, keep_parent?} — trims unused carriers and idle helpers
+// on an auto exit tunnel after the entry server selects or bonds its active carrier(s).
+func (o *fileScepterOps) AutoTrim(name string, direct, reverse, ext []string, keepParent bool) (map[string]any, int) {
+	name = o.autoParent(name)
+	if !o.exists(name) {
+		return map[string]any{"name": name}, rift.CodeNotFound
+	}
+	if fileExists(o.path(name, "link")) {
+		return map[string]any{"detail": "refusing to trim pairing link"}, rift.CodeBadRequest
+	}
+	if o.autoTrimRun != nil {
+		res, err := o.autoTrimRun(name, direct, reverse, ext, keepParent)
+		if err != nil {
+			return map[string]any{"detail": err.Error()}, rift.CodeInternal
+		}
+		return map[string]any{
+			"name":         name,
+			"trimmed":      true,
+			"kept_direct":  res.KeptDirect,
+			"kept_reverse": res.KeptReverse,
+			"kept_ext":     res.KeptExt,
+			"dropped":      res.Dropped,
+		}, rift.CodeOK
+	}
+	argv := []string{"auto-trim", name, "--json"}
+	if len(direct) > 0 {
+		argv = append(argv, "--direct", strings.Join(direct, ","))
+	}
+	if len(reverse) > 0 {
+		argv = append(argv, "--reverse", strings.Join(reverse, ","))
+	}
+	if len(ext) > 0 {
+		argv = append(argv, "--ext", strings.Join(ext, ","))
+	}
+	if keepParent {
+		argv = append(argv, "--keep-parent")
+	}
+	if name == o.self {
+		if err := o.launchManager(argv...); err != nil {
+			return map[string]any{"detail": err.Error()}, rift.CodeInternal
+		}
+		o.logf("scepter ops: auto.trim scheduled for self %s", name)
+		return map[string]any{"name": name, "scheduled": true}, rift.CodeOK
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return map[string]any{"detail": err.Error()}, rift.CodeInternal
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, argv...)
+	cmd.Env = append(os.Environ(), "RIFT_CONF="+o.conf, "NONINTERACTIVE=1", "NO_COLOR=1", "RIFT_NO_ANIM=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		o.logf("scepter ops: auto.trim %s failed: %v (%s)", name, err, msg)
+		return map[string]any{"detail": fmt.Sprintf("auto-trim failed: %s", msg)}, rift.CodeInternal
+	}
+	var res mgr.TrimResult
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if json.Unmarshal([]byte(strings.TrimSpace(lines[i])), &res) == nil {
+			break
+		}
+	}
+	o.logf("scepter ops: auto.trim %s kept d=%v r=%v e=%v dropped=%d", name, res.KeptDirect, res.KeptReverse, res.KeptExt, len(res.Dropped))
+	return map[string]any{
+		"name":         name,
+		"trimmed":      true,
+		"kept_direct":  res.KeptDirect,
+		"kept_reverse": res.KeptReverse,
+		"kept_ext":     res.KeptExt,
+		"dropped":      res.Dropped,
+	}, rift.CodeOK
+}
+
+// AutoReopen: auto.reopen {name} — restores all planned carriers and helpers on a trimmed exit tunnel.
+func (o *fileScepterOps) AutoReopen(name string) (map[string]any, int) {
+	name = o.autoParent(name)
+	if !o.exists(name) {
+		return map[string]any{"name": name}, rift.CodeNotFound
+	}
+	if !fileExists(o.path(name, "trimmed")) {
+		return map[string]any{"name": name, "reopened": false}, rift.CodeOK
+	}
+	if o.autoReopenRun != nil {
+		if err := o.autoReopenRun(name); err != nil {
+			return map[string]any{"detail": err.Error()}, rift.CodeInternal
+		}
+		return map[string]any{"name": name, "reopened": true}, rift.CodeOK
+	}
+	if name == o.self {
+		if err := o.launchManager("auto-reopen", name); err != nil {
+			return map[string]any{"detail": err.Error()}, rift.CodeInternal
+		}
+		o.logf("scepter ops: auto.reopen scheduled for self %s", name)
+		return map[string]any{"name": name, "reopened": true, "scheduled": true}, rift.CodeOK
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return map[string]any{"detail": err.Error()}, rift.CodeInternal
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "auto-reopen", name)
+	cmd.Env = append(os.Environ(), "RIFT_CONF="+o.conf, "NONINTERACTIVE=1", "NO_COLOR=1", "RIFT_NO_ANIM=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		o.logf("scepter ops: auto.reopen %s failed: %v (%s)", name, err, msg)
+		return map[string]any{"detail": fmt.Sprintf("auto-reopen failed: %s", msg)}, rift.CodeInternal
+	}
+	o.logf("scepter ops: auto.reopen restored %s", name)
+	return map[string]any{"name": name, "reopened": true}, rift.CodeOK
 }
 
 // ReverseAddress: reverse.address {name, ip?} (5.0.2), see cmdReverseAddress. The manager's reverse-address does the work.

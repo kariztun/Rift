@@ -1429,6 +1429,9 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 			Warn(err.Error())
 		}
 	}
+	if linkok && autoTok != "" && !IsLink(name) {
+		syncKharejAutoTrim(name)
+	}
 	if NonInteractive {
 		if machineOut() {
 			if linkok {

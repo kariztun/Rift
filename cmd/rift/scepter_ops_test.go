@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kariztun/rift/cmd/rift/mgr"
 	"github.com/kariztun/rift/rift"
 )
 
@@ -2399,5 +2400,53 @@ func TestFileScepterOpsDeleteClosesFirewall(t *testing.T) {
 	}
 	if got := strings.Join(closed, " "); got != "24001/tcp 24002/udp 31000:31999/udp" {
 		t.Fatalf("closed %q", got)
+	}
+}
+
+func TestFileScepterOpsAutoTrimAndReopen(t *testing.T) {
+	o, _, conf := testOps2(t)
+	os.WriteFile(filepath.Join(conf, "t1.yml"), []byte("mode: server\ncarrier: tcp+udp\n"), 0o600)
+	os.WriteFile(filepath.Join(conf, "pair.yml"), []byte("mode: server\ncarrier: icmp+udp\n"), 0o600)
+	os.WriteFile(filepath.Join(conf, "pair.link"), []byte("kharej\n"), 0o600)
+
+	// Refuse trimming pairing link.
+	if _, code := o.AutoTrim("pair", []string{"icmp"}, nil, nil, false); code != rift.CodeBadRequest {
+		t.Fatalf("trim link code = %d, want CodeBadRequest", code)
+	}
+	// Missing tunnel returns NotFound.
+	if _, code := o.AutoTrim("missing", []string{"tcp"}, nil, nil, false); code != rift.CodeNotFound {
+		t.Fatalf("trim missing code = %d, want CodeNotFound", code)
+	}
+	// Reopen without .trimmed is a fast no-op.
+	if p, code := o.AutoReopen("t1"); code != rift.CodeOK || p["reopened"] != false {
+		t.Fatalf("reopen untrimmed = %d %v, want OK reopened=false", code, p)
+	}
+
+	var gotTrim string
+	o.autoTrimRun = func(name string, d, r, e []string, kp bool) (mgr.TrimResult, error) {
+		gotTrim = name + ":" + strings.Join(d, "+")
+		return mgr.TrimResult{KeptDirect: d, Dropped: []string{"t1-e-vxlan"}}, nil
+	}
+	var gotReopen string
+	o.autoReopenRun = func(name string) error {
+		gotReopen = name
+		return nil
+	}
+
+	// Verify Scepter Handle cap gating + dispatch for auto.trim and auto.reopen.
+	ss, err := rift.NewScepterState(&rift.PairingConfig{Caps: rift.CapManage}, nil, "")
+	if err != nil {
+		t.Fatalf("NewScepterState: %v", err)
+	}
+	ss.SetOps(o)
+	if resp := ss.Handle(rift.ScepterRequest{ID: "1", V: 1, Cmd: "auto.trim", Args: map[string]any{"name": "t1", "direct": []any{"vision"}}}, rift.CapTunnel); resp.Code != rift.CodeDenied {
+		t.Fatalf("auto.trim CapTunnel code = %d, want CodeDenied", resp.Code)
+	}
+	if resp := ss.Handle(rift.ScepterRequest{ID: "2", V: 1, Cmd: "auto.trim", Args: map[string]any{"name": "t1", "direct": []any{"vision", "vision-rev"}}}, rift.CapManage); resp.Code != rift.CodeOK || gotTrim != "t1:vision+vision-rev" {
+		t.Fatalf("auto.trim CapManage = %+v gotTrim=%q", resp, gotTrim)
+	}
+	os.WriteFile(filepath.Join(conf, "t1.trimmed"), []byte("vision\n"), 0o600)
+	if resp := ss.Handle(rift.ScepterRequest{ID: "3", V: 1, Cmd: "auto.reopen", Args: map[string]any{"name": "t1"}}, rift.CapManage); resp.Code != rift.CodeOK || gotReopen != "t1" {
+		t.Fatalf("auto.reopen CapManage = %+v gotReopen=%q", resp, gotReopen)
 	}
 }

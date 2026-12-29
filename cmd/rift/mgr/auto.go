@@ -1410,14 +1410,16 @@ func autoSetCarriers(name, direct, reverse string) error {
 	}
 	d, r := planPart(tok.Auto, "d"), planPart(tok.Auto, "r")
 	if direct != "" {
-		var cars, blk []string
+		var cars, blk, keepPeers []string
 		for _, c := range strings.Fields(direct) {
 			cars = append(cars, c)
-			if p := planPort(d, c); p != "" {
+			if strings.HasSuffix(c, "-rev") {
+				keepPeers = append(keepPeers, "peer-"+c)
+			} else if p := planPort(d, c); p != "" {
 				blk = append(blk, fmt.Sprintf("listen-%s: \":%s\"", c, p))
 			}
 		}
-		replaceCarrierBlock(filepath.Join(P.Conf, name+".yml"), strings.Join(cars, "+"), blk, nil)
+		replaceCarrierBlock(filepath.Join(P.Conf, name+".yml"), strings.Join(cars, "+"), blk, keepPeers)
 	}
 	if reverse != "" {
 		f := filepath.Join(P.Conf, name+"-r.yml")
@@ -1794,11 +1796,9 @@ type TrimResult struct {
 // reclaim RAM and CPU (4.6.3). Reversed by AutoReopenCarriers.
 func AutoTrimCarriers(n string) (TrimResult, error) {
 	var res TrimResult
-	unlock, err := AutoLock()
-	if err != nil {
-		return res, err
+	if IsLink(n) {
+		return res, fmt.Errorf("refusing to trim hidden pairing link '%s'", n)
 	}
-	defer unlock()
 	if !IsAutoKharej(n) {
 		return res, fmt.Errorf("'%s' is not an auto exit tunnel", n)
 	}
@@ -1810,7 +1810,43 @@ func AutoTrimCarriers(n string) (TrimResult, error) {
 	if len(anD) == 0 && len(anR) == 0 && len(anE) == 0 {
 		return res, fmt.Errorf("no active carrier detected on '%s'; connect the entry server first so trimming knows what to keep", n)
 	}
+	return autoTrimApply(n, anD, anR, anE, false)
+}
+
+// AutoTrimExplicit trims an auto exit tunnel N to the explicit direct, reverse, and ext carrier sets
+// chosen on the entry server. When all lists are empty and keepParent is false, it falls back to live
+// detection via AutoTrimCarriers.
+func AutoTrimExplicit(n string, direct, reverse, ext []string, keepParent bool) (TrimResult, error) {
+	if IsLink(n) {
+		return TrimResult{}, fmt.Errorf("refusing to trim hidden pairing link '%s'", n)
+	}
+	if len(direct) == 0 && len(reverse) == 0 && len(ext) == 0 && !keepParent {
+		return AutoTrimCarriers(n)
+	}
+	return autoTrimApply(n, direct, reverse, ext, keepParent)
+}
+
+func autoTrimApply(n string, anD, anR, anE []string, keepParent bool) (TrimResult, error) {
+	var res TrimResult
+	unlock, err := AutoLock()
+	if err != nil {
+		return res, err
+	}
+	defer unlock()
+	if IsLink(n) {
+		return res, fmt.Errorf("refusing to trim hidden pairing link '%s'", n)
+	}
+	if !IsAutoKharej(n) {
+		return res, fmt.Errorf("'%s' is not an auto exit tunnel", n)
+	}
+	tok, _ := readTokFile(n)
+	planD := planPart(tok.Auto, "d")
+	apD, _ := autoPlanLists(tok.Auto)
+
 	trimmedSig := liveSummary(anD, anR, anE)
+	if keepParent {
+		trimmedSig = Cfg(n, "carrier")
+	}
 	trimPath := filepath.Join(P.Conf, n+".trimmed")
 	prevTrim, prevTrimErr := os.ReadFile(trimPath)
 	hadTrim := prevTrimErr == nil
@@ -1853,27 +1889,63 @@ func AutoTrimCarriers(n string) (TrimResult, error) {
 			dropped[u] = true
 		}
 	}
-	if fileExists(filepath.Join(P.Conf, n+"-r.yml")) {
-		if len(anR) == 0 {
+	rPath := filepath.Join(P.Conf, n+"-r.yml")
+	if len(anR) == 0 {
+		if fileExists(rPath) {
 			autoDropUnit(n + "-r")
 			res.Dropped = append(res.Dropped, n+"-r")
-		} else {
+		}
+	} else {
+		if !fileExists(rPath) {
+			if ip := strings.TrimSpace(mustRead(filepath.Join(P.Conf, n+".iranip"))); ip != "" {
+				_ = companionCreate(n, ip, true)
+			}
+		}
+		if fileExists(rPath) {
+			beforeR := mustRead(rPath)
 			if err := autoSetCarriers(n, "", strings.Join(anR, " ")); err != nil {
 				restoreTrim()
 				return res, err
 			}
-			_ = Restart(Unit(n + "-r"))
+			if mustRead(rPath) != beforeR || !IsActive(Unit(n+"-r")) {
+				_ = Enable(Unit(n + "-r"))
+				_ = Restart(Unit(n + "-r"))
+			}
 		}
 	}
+	if keepParent {
+		return res, nil
+	}
 	if len(anD) > 0 {
+		pPath := filepath.Join(P.Conf, n+".yml")
+		beforeD := mustRead(pPath)
 		if err := autoSetCarriers(n, strings.Join(anD, " "), ""); err != nil {
 			restoreTrim()
 			return res, err
 		}
-		_ = Restart(Unit(n))
+		keepD := map[string]bool{}
+		for _, c := range anD {
+			keepD[c] = true
+		}
+		var droppedDirect []string
+		for _, c := range apD {
+			if !keepD[c] {
+				droppedDirect = append(droppedDirect, c)
+			}
+		}
+		if fwDrop := fwPortList(droppedDirect, planD); len(fwDrop) > 0 {
+			envFWClose(fwDrop...)
+		}
+		if mustRead(pPath) != beforeD || !IsActive(Unit(n)) {
+			_ = Enable(Unit(n))
+			_ = Restart(Unit(n))
+		}
 	} else {
 		// Only shape-only (-e-*) or reverse (-r) helper(s) are live: stop and disable the idle main bond unit while
 		// preserving NAME.yml and NAME.token so settings, ports and Reopen remain intact.
+		if fwDrop := fwPortList(apD, planD); len(fwDrop) > 0 {
+			envFWClose(fwDrop...)
+		}
 		_ = Stop(Unit(n))
 		_ = Disable(Unit(n))
 		res.Dropped = append(res.Dropped, n+" (stopped)")
@@ -3776,6 +3848,125 @@ func atSkipReverseKeys(name string) string {
 	return out
 }
 
+// atDeferTrim pauses per-step exit-side trimming during compound updates (e.g., autoUseMixed)
+// so Kharej is trimmed once after all direct and -rev legs are in place.
+var atDeferTrim bool
+
+// kharejTrimSpecFromLocal maps an entry tunnel's active carrier list into the exit-side sets
+// (direct listeners incl. inline -rev peers, reverse companion legs, ext helpers, or keepParent).
+func kharejTrimSpecFromLocal(name string) (direct, reverse, ext []string, keepParent bool) {
+	car := Cfg(name, "carrier")
+	if car == "" {
+		return nil, nil, nil, false
+	}
+	if hasShapedBond(car) {
+		return nil, nil, nil, true
+	}
+	if IsReverse(name) {
+		for _, leg := range strings.Split(car, "+") {
+			b := CarrierLegBase(strings.TrimSpace(leg))
+			if b != "" {
+				reverse = appendUnique(reverse, b)
+			}
+		}
+		return nil, reverse, nil, false
+	}
+	for _, leg := range strings.Split(car, "+") {
+		c := strings.TrimSpace(leg)
+		if c == "" {
+			continue
+		}
+		if strings.HasSuffix(c, "-rev") {
+			direct = appendUnique(direct, c)
+		} else if b := CarrierLegBase(c); isExtCarrier(b) {
+			ext = appendUnique(ext, b)
+		} else if b != "" {
+			direct = appendUnique(direct, b)
+		}
+	}
+	return direct, reverse, ext, false
+}
+
+func kharejTrimVia(name string) (via, twin string) {
+	if Role(name) != "Iran" || IsLink(name) || !fileExists(filepath.Join(P.Conf, name+".auto")) || !IsPaired(name) {
+		return "", ""
+	}
+	host := PairHost(name)
+	if host != "" {
+		if l := linkTo(host); l != "" && IsActive(Unit(l)) {
+			via = l
+		}
+	}
+	if via == "" {
+		via = name
+	}
+	twin = strings.TrimSuffix(KharejTwin(name, nil), "-r")
+	if twin == "" {
+		return "", ""
+	}
+	return via, twin
+}
+
+func syncKharejAutoTrim(name string) {
+	via, twin := kharejTrimVia(name)
+	if via == "" || twin == "" {
+		return
+	}
+	direct, reverse, ext, keepParent := kharejTrimSpecFromLocal(name)
+	if len(direct) == 0 && len(reverse) == 0 && len(ext) == 0 && !keepParent {
+		return
+	}
+	args := map[string]any{
+		"name":        twin,
+		"direct":      direct,
+		"reverse":     reverse,
+		"ext":         ext,
+		"keep_parent": keepParent,
+	}
+	params, refused, err := KharejCall(via, "auto.trim", args)
+	if err != nil {
+		return
+	}
+	if refused != "" {
+		if strings.Contains(strings.ToLower(refused), "unknown") {
+			return
+		}
+		return
+	}
+	droppedN := 0
+	if ds, ok := params["dropped"].([]any); ok {
+		droppedN = len(ds)
+	}
+	var kept []string
+	kept = append(kept, direct...)
+	for _, r := range reverse {
+		kept = append(kept, "r:"+r)
+	}
+	kept = append(kept, ext...)
+	if droppedN > 0 {
+		Ok(fmt.Sprintf("Optimized exit server '%s': kept [%s], closed %d unused helper(s).", twin, strings.Join(kept, ", "), droppedN))
+	} else {
+		Ok(fmt.Sprintf("Optimized exit server '%s': kept [%s], unused carriers closed.", twin, strings.Join(kept, ", ")))
+	}
+}
+
+func syncKharejAutoReopen(name string) bool {
+	via, twin := kharejTrimVia(name)
+	if via == "" || twin == "" {
+		return false
+	}
+	params, refused, err := KharejCall(via, "auto.reopen", map[string]any{"name": twin})
+	if err != nil || refused != "" {
+		return false
+	}
+	if reopened, _ := params["reopened"].(bool); reopened {
+		Say("  Reopened all carriers on exit server '" + twin + "' ...")
+		timeSleep(2000)
+		return true
+	}
+	return false
+}
+
 // auto_apply — write the chosen variant into NAME.yml, restart, wait for the link.
 func autoApply(name string, ch atChoice, tuneKeys []string) error {
 	for _, c := range strings.Split(ch.Carrier, "+") {
@@ -3887,6 +4078,9 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 		os.Remove(bak)
 		atSaveUse(name)
 		ip6Tidy(name)
+		if !atDeferTrim {
+			syncKharejAutoTrim(name)
+		}
 		return nil
 	}
 	Warn("Not connected yet; restoring the previous config.")
@@ -4073,6 +4267,16 @@ func autoTestCmd(name string) error {
 		return nil
 	}
 	atPreset = preset
+	reopened := false
+	trimmed := false
+	if ft == nil {
+		reopened = syncKharejAutoReopen(name)
+		defer func() {
+			if reopened && !trimmed {
+				syncKharejAutoTrim(name)
+			}
+		}()
+	}
 	defer autoTest(tok)()
 	if ft == nil { // a fixed tunnel's live carrier is not a row of the test tunnel's plan
 		atProbeLiveTunnel(name, 8)
@@ -4115,7 +4319,11 @@ func autoTestCmd(name string) error {
 	if ft != nil {
 		return ft.adopt(ch, tuneKeys)
 	}
-	return autoApply(name, ch, tuneKeys)
+	err := autoApply(name, ch, tuneKeys)
+	if err == nil {
+		trimmed = true
+	}
+	return err
 }
 
 // autoUse applies tested variants by their result labels ("tcp :443", or several joined with "," for a bond)
@@ -4151,7 +4359,12 @@ func autoUse(name, labels string) error {
 		return terr
 	}
 	Ok("Switching " + name + " to " + ch.Label)
-	return autoApply(name, ch, nil)
+	reopened := syncKharejAutoReopen(name)
+	err = autoApply(name, ch, nil)
+	if err != nil && reopened {
+		syncKharejAutoTrim(name)
+	}
+	return err
 }
 
 // autoUseMixed bonds direct rows DIR with reverse rows REV (4.5.1): the direct rows become the tunnel's bond as
@@ -4175,7 +4388,13 @@ func autoUseMixed(name string, dir, rev []int) error {
 		return err
 	}
 	Ok("Switching " + name + " to " + ch.Label + ", then adding the reverse legs")
+	reopened := syncKharejAutoReopen(name)
+	atDeferTrim = true
+	defer func() { atDeferTrim = false }()
 	if err := autoApply(name, ch, nil); err != nil {
+		if reopened {
+			syncKharejAutoTrim(name)
+		}
 		return err
 	}
 	var failed []string
@@ -4188,6 +4407,7 @@ func autoUseMixed(name string, dir, rev []int) error {
 	}
 	atPicks = labels
 	atSaveUse(name)
+	syncKharejAutoTrim(name)
 	if len(failed) > 0 {
 		return fmt.Errorf("%s runs on %s; these reverse legs did not come up and were left out: %s", name, Cfg(name, "carrier"), strings.Join(failed, ", "))
 	}
@@ -4226,6 +4446,13 @@ func autoRetest(name string) error {
 	atMB = 1
 	atSkip = atSkipReverseKeys(name)
 	atPreset = "normal"
+	reopened := syncKharejAutoReopen(name)
+	trimmed := false
+	defer func() {
+		if reopened && !trimmed {
+			syncKharejAutoTrim(name)
+		}
+	}()
 	defer autoTest(tok)()
 	atProbeLiveTunnel(name, atScreenMBStart)
 	rank := atRank(av, ar, "")
@@ -4279,6 +4506,7 @@ func autoRetest(name string) error {
 	if aerr := autoApply(name, ch, nil); aerr != nil {
 		envLogger("rift-heal", "switch of "+name+" from "+cur+" to "+ch.Key+" failed link check; restored previous config")
 	} else {
+		trimmed = true
 		envLogger("rift-heal", "switched "+name+" from "+cur+" to "+ch.Key)
 	}
 	os.Remove(filepath.Join(P.Run, name+".sla_triggered"))

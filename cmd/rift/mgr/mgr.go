@@ -389,14 +389,22 @@ func runCommand(cmd string, args []string) int {
 			return 1
 		}
 		return errRC(reverseMove(name, pos(args, 1)))
-	case "auto-widen":
+	case "auto-widen", "auto-reopen":
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1
 		}
 		if !jobLock() {
 			return 1
 		}
-		return dispatch("auto_reopen", posNI(args, 0))
+		return errRC(AutoReopenCarriers(posNI(args, 0)))
+	case "auto-trim":
+		if !NeedTunnel(posNI(args, 0)) {
+			return 1
+		}
+		if dispatch("mgr_lock_wait") != 0 {
+			return 1
+		}
+		return dispatch("auto_trim", args[1:]...)
 	case "auto-narrow", "auto-prune":
 		Hint("Auto carrier lifecycle is automatic now; test carriers stay open in the background.")
 		return 0

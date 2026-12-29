@@ -1206,6 +1206,8 @@ var scepterCmds = map[string]scepterCmd{
 	"limits.set":       {minCap: CapManage, fn: cmdLimitsSet, needsOps: true},
 	"limits.reset":     {minCap: CapManage, fn: cmdLimitsReset, needsOps: true},
 	"auto.reverse":     {minCap: CapManage, fn: cmdAutoReverse, needsOps: true},
+	"auto.trim":        {minCap: CapManage, fn: cmdAutoTrim, needsOps: true},
+	"auto.reopen":      {minCap: CapManage, fn: cmdAutoReopen, needsOps: true},
 	"reverse.address":  {minCap: CapManage, fn: cmdReverseAddress, needsOps: true}, // 5.0.2
 	"preset.list":      {minCap: CapManage, fn: cmdPresetList},                     // the catalog is engine-owned: no ops, no phase-B server needed
 	"preset.apply":     {minCap: CapManage, fn: cmdPresetApply, needsOps: true},
@@ -2119,6 +2121,81 @@ func cmdReverseAddress(ss *ScepterState, req ScepterRequest) (map[string]any, in
 	return ra.ReverseAddress(name, ip)
 }
 
+type autoTrimOps interface {
+	AutoTrim(name string, direct, reverse, ext []string, keepParent bool) (map[string]any, int)
+	AutoReopen(name string) (map[string]any, int)
+}
+
+func argStringList(args map[string]any, key string) ([]string, bool) {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return nil, true
+	}
+	switch x := v.(type) {
+	case []string:
+		return x, true
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+// cmdAutoTrim: auto.trim {name, direct?, reverse?, ext?, keep_parent?} — trims an auto exit tunnel down
+// to the selected/bonded carriers and stops/removes idle helpers & listeners.
+func cmdAutoTrim(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
+	name, ok := argString(req.Args, "name")
+	if !ok || name == "" {
+		return nil, CodeBadRequest
+	}
+	direct, ok := argStringList(req.Args, "direct")
+	if !ok {
+		return nil, CodeBadRequest
+	}
+	reverse, ok := argStringList(req.Args, "reverse")
+	if !ok {
+		return nil, CodeBadRequest
+	}
+	ext, ok := argStringList(req.Args, "ext")
+	if !ok {
+		return nil, CodeBadRequest
+	}
+	keepParent := false
+	if v, exists := req.Args["keep_parent"]; exists && v != nil {
+		b, ok := v.(bool)
+		if !ok {
+			return nil, CodeBadRequest
+		}
+		keepParent = b
+	}
+	at, ok := ss.ops.(autoTrimOps)
+	if !ok {
+		return nil, CodeUnknownCmd
+	}
+	return at.AutoTrim(name, direct, reverse, ext, keepParent)
+}
+
+// cmdAutoReopen: auto.reopen {name} — restores all planned carriers and helpers of a trimmed exit tunnel.
+func cmdAutoReopen(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
+	name, ok := argString(req.Args, "name")
+	if !ok || name == "" {
+		return nil, CodeBadRequest
+	}
+	at, ok := ss.ops.(autoTrimOps)
+	if !ok {
+		return nil, CodeUnknownCmd
+	}
+	return at.AutoReopen(name)
+}
+
 // ---- remote carrier work (phase C) ----
 //
 // test.open / test.close / carrier.change / auto.test / auto.rows / auto.apply. The engine layer stays thin
@@ -2870,6 +2947,12 @@ func (c *ScepterClient) CallRaw(cmd string, args map[string]any, id string, w io
 func ScepterCallWait(cmd string, args map[string]any) time.Duration {
 	if c, _ := args["carrier"].(string); cmd == "tunnel.create" && c == "auto" {
 		return 4 * time.Minute
+	}
+	switch cmd {
+	case "auto.reopen":
+		return 90 * time.Second
+	case "auto.trim":
+		return 60 * time.Second
 	}
 	return 30 * time.Second
 }

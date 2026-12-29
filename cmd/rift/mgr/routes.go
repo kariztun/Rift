@@ -6,6 +6,7 @@ package mgr
 // preset_cmd. Screens draw in the ui.go look.
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,7 +19,8 @@ import (
 
 func init() {
 	Register("auto_ip", func(a ...string) int { return errRC(autoIPCmd(arg(a, 0), arg(a, 1))) })
-	Register("auto_reopen", func(a ...string) int { return errRC(autoReopen(arg(a, 0))) })
+	Register("auto_reopen", func(a ...string) int { return errRC(AutoReopenCarriers(arg(a, 0))) })
+	Register("auto_trim", func(a ...string) int { return errRC(autoTrimCmd(a...)) })
 	Register("auto_retest", func(a ...string) int { return errRC(autoRetest(arg(a, 0))) })
 	Register("auto_test_cmd", func(a ...string) int { return errRC(autoTestCmd(arg(a, 0))) })
 	Register("tune_live", func(a ...string) int { return errRC(TuneLive(arg(a, 0))) })
@@ -56,6 +58,68 @@ func errRC(err error) int {
 		return 1
 	}
 	return 0
+}
+
+func splitTrimCSV(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = appendUnique(out, p)
+		}
+	}
+	return out
+}
+
+func autoTrimCmd(args ...string) error {
+	var name, direct, reverse, ext string
+	var keepParent, asJSON bool
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--direct":
+			if i+1 < len(args) {
+				i++
+				direct = args[i]
+			}
+		case "--reverse":
+			if i+1 < len(args) {
+				i++
+				reverse = args[i]
+			}
+		case "--ext":
+			if i+1 < len(args) {
+				i++
+				ext = args[i]
+			}
+		case "--keep-parent":
+			keepParent = true
+		case "--json":
+			asJSON = true
+		default:
+			if name == "" && !strings.HasPrefix(args[i], "-") {
+				name = args[i]
+			}
+		}
+	}
+	if name == "" {
+		return fmt.Errorf("usage: %s auto-trim NAME [--direct a,b] [--reverse c,d] [--ext e] [--keep-parent] [--json]", P.Self)
+	}
+	res, err := AutoTrimExplicit(name, splitTrimCSV(direct), splitTrimCSV(reverse), splitTrimCSV(ext), keepParent)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		b, _ := json.Marshal(res)
+		fmt.Fprintln(Stdout, string(b))
+		return nil
+	}
+	var kept []string
+	kept = append(kept, res.KeptDirect...)
+	for _, c := range res.KeptReverse {
+		kept = append(kept, "r:"+c)
+	}
+	kept = append(kept, res.KeptExt...)
+	Ok(fmt.Sprintf("Trimmed '%s': kept [%s], dropped %d unused unit(s).", name, strings.Join(kept, ", "), len(res.Dropped)))
+	return nil
 }
 
 // autoIPCmd sets Iran's IP for the hidden reverse companion by hand.
