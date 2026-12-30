@@ -3,6 +3,7 @@ package mgr
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"time"
@@ -152,14 +153,37 @@ func Run(args []string) int {
 	}
 
 	// raw mode for the interactive paths; restored on return
+	var restoreTerm func()
 	if IsTTY {
 		defer CurShow()
 		if restore, err := rawMode(); err == nil {
+			restoreTerm = restore
 			defer restore()
 		}
 	}
 
-	return runCommand(cmd, args)
+	rc := runCommand(cmd, args)
+	if cmd == "update" && rc == 0 && IsTTY && !NonInteractive && fileExists(P.Bin) {
+		fmt.Fprintf(Stdout, "  %s▸%s  %sPress Enter to open Rift CLI%s  %s(any other key to exit)%s ", CYN, RST, BOLD, RST, GRY, RST)
+		k, _, ok := KeyRead(0)
+		fmt.Fprintln(Stdout)
+		if ok && k == "enter" {
+			CurShow()
+			if restoreTerm != nil {
+				restoreTerm()
+			}
+			c := exec.Command(P.Bin)
+			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+			if err := c.Run(); err != nil {
+				if ee, ok := err.(*exec.ExitError); ok {
+					return ee.ExitCode()
+				}
+				return 1
+			}
+			return 0
+		}
+	}
+	return rc
 }
 
 // jobLock takes the manager lock for a command somebody asked for. It waits for the pass that holds it (auto-heal runs

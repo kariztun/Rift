@@ -557,7 +557,7 @@ func update(args []string) bool {
 	if uProxy != "" {
 		ienv = append(ienv, "RIFT_CURL_PROXY="+uProxy)
 	}
-	before, mbefore := BinVersion(), fileCksum(imgr)
+	before := BinVersion()
 	inst := filepath.Join(udir, "install.sh")
 	switch {
 	case from != "":
@@ -709,7 +709,7 @@ func update(args []string) bool {
 			return false
 		}
 		if !viaTunOK {
-			Ok("Installer verified against the signed release")
+			// Verification succeeded silently; install.sh displays the signed RSA-3072 pipeline row.
 		}
 	}
 	keep := filepath.Join(udir, "manager.keep")
@@ -730,18 +730,9 @@ func update(args []string) bool {
 	}
 	after := BinVersion()
 	Ver = after
-	fmt.Fprintln(Stdout)
-	switch {
-	case after == "":
+	if after == "" {
 		Err(P.Bin + " does not run after the update. Roll back from Tools → Roll back.")
 		return false
-	case after != before:
-		Ok("rift updated: " + BOLD + orStr(before, "none") + " → " + after + RST)
-	default:
-		Ok("rift is already the latest release (" + BOLD + after + RST + ").")
-	}
-	if fileCksum(imgr) != mbefore {
-		Ok("Manager updated.")
 	}
 	restartStale()
 	return true
@@ -798,21 +789,14 @@ func resolveOfflineBundle(src, dst string) (string, bool) {
 	return "", false
 }
 
-// restartStale offers to restart tunnels still on the replaced binary and
-// checks they switched.
+// restartStale silently restarts any service/tunnel still running the replaced
+// binary so upgrades finish hands-free without prompting.
 func restartStale() bool {
 	if DaemonActive() {
 		if !isStale(P.DaemonUnit) {
-			Ok("All running tunnels use rift " + BinVersion() + ".")
 			return true
 		}
-		Warn(P.DaemonUnit + " is still running the OLD binary in RAM.")
-		Hint("Restarting " + P.DaemonUnit + " reloads every tunnel on " + BinVersion() + " (open connections drop for a few seconds).")
-		if !Confirm("Restart "+P.DaemonUnit+" now?", true) {
-			Hint("Later: systemctl restart " + P.DaemonUnit + " (or Settings → Single-daemon).")
-			return true
-		}
-		step("Restarting "+P.DaemonUnit, func() bool { return Systemctl("restart", P.DaemonUnit) == nil })
+		_ = Systemctl("restart", P.DaemonUnit)
 		cl := daemonClient()
 		deadline := time.Now().Add(4 * time.Second)
 		for time.Now().Before(deadline) {
@@ -827,22 +811,14 @@ func restartStale() bool {
 			Err(P.DaemonUnit + " is still on the old binary (see: journalctl -u " + P.DaemonUnit + ").")
 			return false
 		}
-		Ok(P.DaemonUnit + " now runs rift " + BinVersion() + ".")
 		return true
 	}
 	st := staleTunnels()
 	if len(st) == 0 {
-		Ok("All running tunnels use rift " + BinVersion() + ".")
-		return true
-	}
-	Warn("Still running the OLD binary: " + BOLD + strings.Join(st, " ") + RST)
-	Hint("They switch to " + BinVersion() + " only after a restart. A restart drops open connections for a few seconds.")
-	if !Confirm("Restart them now?", true) {
-		Hint("Later: open the tunnel and restart it, or Tools → All tunnels → Restart all.")
 		return true
 	}
 	for _, n := range st {
-		step("Restarting "+Unit(n), func() bool { return autoForEachUnit(n, "restart") })
+		autoForEachUnit(n, "restart")
 	}
 	time.Sleep(time.Second)
 	var bad []string
@@ -864,7 +840,6 @@ func restartStale() bool {
 		Err("Still on the old binary: " + strings.Join(bad, " ") + " (see: journalctl -u " + P.Prefix + "@NAME)")
 		return false
 	}
-	Ok("Tunnels now run rift " + BinVersion() + ".")
 	return true
 }
 

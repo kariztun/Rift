@@ -113,14 +113,41 @@ IS_TTY=0; [ -t 1 ] && IS_TTY=1
 USE_COLOR=0
 if [ "${RIFT_FORCE_COLOR:-0}" = 1 ] || { [ "$IS_TTY" = 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; }; then USE_COLOR=1; fi
 NCOL=8
+TRUECOLOR=0
 if [ "$USE_COLOR" = 1 ]; then
   NCOL=$(tput colors 2>/dev/null || echo 8)
   case "${TERM:-}" in *256color*) NCOL=256 ;; esac
+  case "${COLORTERM:-}" in *truecolor*|*TRUECOLOR*|*24bit*|*24BIT*) TRUECOLOR=1; NCOL=256 ;; esac
   case "$NCOL" in ''|*[!0-9]*) NCOL=8 ;; esac
   RST=$'\e[0m'; BOLD=$'\e[1m'; RED=$'\e[31m'; GRN=$'\e[32m'; YEL=$'\e[33m'; GRY=$'\e[90m'
-  if [ "$NCOL" -ge 256 ]; then CYN=$'\e[38;5;141m'; else CYN=$'\e[36m'; fi
+  if [ "$TRUECOLOR" = 1 ]; then
+    VIO=$'\e[38;2;139;124;255m'
+    VIO_HI=$'\e[38;2;169;157;255m'
+    BLU=$'\e[38;2;96;165;250m'
+    SKY=$'\e[38;2;56;189;248m'
+    GRN=$'\e[38;2;52;211;153m'
+    YEL=$'\e[38;2;251;191;36m'
+    RED=$'\e[38;2;248;113;113m'
+    GRY=$'\e[38;2;140;149;168m'
+    DIM=$'\e[38;2;85;94;114m'
+    CYN=$VIO_HI
+    PILL_VIO=$'\e[48;2;139;124;255m\e[38;2;11;14;20m\e[1m'
+    PILL_SKY=$'\e[48;2;31;43;63m\e[38;2;56;189;248m\e[1m'
+    PILL_GRN=$'\e[48;2;23;45;40m\e[38;2;52;211;153m\e[1m'
+  elif [ "$NCOL" -ge 256 ]; then
+    VIO=$'\e[38;5;99m'; VIO_HI=$'\e[38;5;141m'; BLU=$'\e[38;5;75m'; SKY=$'\e[38;5;81m'
+    GRN=$'\e[38;5;78m'; YEL=$'\e[38;5;221m'; RED=$'\e[38;5;210m'; GRY=$'\e[38;5;246m'; DIM=$'\e[38;5;240m'
+    CYN=$VIO_HI
+    PILL_VIO=$'\e[48;5;99m\e[38;5;16m\e[1m'
+    PILL_SKY=$'\e[48;5;24m\e[38;5;81m\e[1m'
+    PILL_GRN=$'\e[48;5;22m\e[38;5;78m\e[1m'
+  else
+    VIO=$'\e[35m'; VIO_HI=$'\e[35m'; BLU=$'\e[34m'; SKY=$'\e[36m'; DIM=$GRY; CYN=$'\e[36m'
+    PILL_VIO=$BOLD; PILL_SKY=$'\e[36m'; PILL_GRN=$'\e[32m'
+  fi
 else
-  RST=''; BOLD=''; RED=''; GRN=''; YEL=''; CYN=''; GRY=''
+  RST=''; BOLD=''; RED=''; GRN=''; YEL=''; CYN=''; GRY=''; DIM=''; VIO=''; VIO_HI=''; BLU=''; SKY=''
+  PILL_VIO=''; PILL_SKY=''; PILL_GRN=''
 fi
 ANIM=0
 if [ "$IS_TTY" = 1 ] && [ "${RIFT_NO_ANIM:-0}" != 1 ]; then ANIM=1; fi
@@ -182,7 +209,7 @@ die()  { cur_show; err "$*"; exit 1; }
 hr()   { box_w; printf '  %s%s%s\n' "$GRY" "$(rep ─ "$BOXW")" "$RST"; }
 key_label() { printf '%s[%s]%s' "$CYN" "$1" "$RST"; }
 
-# Signature mark: 22-col architectural RIFT wordmark inside a rounded obsidian card
+# Signature mark: 22-col architectural RIFT wordmark inside a rounded obsidian Bento header
 RIFT_WORD=(
   '┏━━┓  ━┳━  ┏━━╸  ━━┳━━'
   '┣━┳┛   ┃   ┣━╸     ┃  '
@@ -190,102 +217,199 @@ RIFT_WORD=(
 )
 META_TELEGRAM='@kariztun'
 
-banner_frame() { # wc show_side clr
-  local wc=$1 show_side=$2 clr=${3:-0} i pfx='' inner=72
-  local side=("Rift · Spatial Tunnel Engine" "github.com/kariztun/rift" "t.me/${META_TELEGRAM#@}")
-  [ "$clr" = 1 ] && pfx=$'\r\e[K'
-  if [ "$show_side" = 1 ]; then
-    printf '%s  %s╭%s╮%s\n' "$pfx" "$GRY" "$(rep ─ "$inner")" "$RST"
-    for i in 0 1 2; do
-      local sl=${side[$i]}
-      local pad=$((inner - 2 - 22 - 5 - ${#sl}))
-      [ "$pad" -lt 1 ] && pad=1
-      printf '%s  %s│%s  %s%s%s  %s│%s  %s%s%s%s%s│%s\n' "$pfx" \
-        "$GRY" "$RST" "$wc" "${RIFT_WORD[$i]}" "$RST" "$GRY" "$RST" \
-        "$GRY" "$sl" "$RST" "$(rep ' ' "$pad")" "$GRY" "$RST"
-    done
-    printf '%s  %s╰%s╯%s\n' "$pfx" "$GRY" "$(rep ─ "$inner")" "$RST"
-  else
-    for i in 0 1 2; do
-      printf '%s  %s%s%s\n' "$pfx" "$wc" "${RIFT_WORD[$i]}" "$RST"
-    done
-  fi
+now_ms() {
+  local ms
+  ms=$(date +%s%3N 2>/dev/null || true)
+  case "$ms" in ''|*[!0-9]*) echo $((SECONDS * 1000)) ;; *) echo "$ms" ;; esac
 }
-
-banner() { # [1 = snappy reveal] : adapts to >=78, 56-77, and <56 cols
-  local anim=${1:-0} show_side=0
-  term_cols
-  if [ "$TERM_COLS" -lt 44 ]; then
-    printf '  %s◈%s %sRift%s %s· %s%s\n' "$CYN" "$RST" "$BOLD" "$RST" "$GRY" "github.com/kariztun/rift" "$RST"
+fmt_dur() { # ms -> "0.1s"
+  local ms=$1
+  [ "$ms" -lt 100 ] && ms=100
+  awk -v m="$ms" 'BEGIN{printf "%.1fs", m/1000}'
+}
+grad_word_row() {
+  local s=$1
+  if [ "$USE_COLOR" != 1 ]; then
+    printf '%s' "$s"
     return 0
   fi
-  if [ "$TERM_COLS" -ge 78 ]; then show_side=1; fi
-
-  if [ "$anim" = 1 ] && [ "$show_side" = 0 ]; then
-    cur_hide
-    banner_frame "$GRY" 0 1
-    sleep 0.06
-    printf '\e[3A'
-    banner_frame "$CYN" 0 1
-    sleep 0.06
-    cur_show
-  else
-    banner_frame "$CYN" "$show_side" 0
+  printf '%s%s%s%s%s%s%s%s%s' \
+    "$VIO" "${s:0:5}" \
+    "$VIO_HI" "${s:5:5}" \
+    "$BLU" "${s:10:6}" \
+    "$SKY" "${s:16}" "$RST"
+}
+prog_bar() { # done total width
+  local d=$1 t=$2 w=${3:-20} f i out=''
+  [ "$t" -gt 0 ] || t=1
+  [ "$d" -gt "$t" ] && d=$t
+  f=$(( d * w / t ))
+  if [ "$USE_COLOR" != 1 ]; then
+    printf '%s%s' "$(rep '#' "$f")" "$(rep '-' $((w - f)))"
+    return 0
   fi
-  [ "$show_side" = 1 ] || printf '  %sSpatial Tunnel Engine · github.com/kariztun/rift%s\n' "$GRY" "$RST"
-  return 0
+  for ((i=0; i<w; i++)); do
+    if [ "$i" -lt "$f" ]; then
+      if [ "$i" -lt $((w / 3)) ]; then out+="${VIO}━"
+      elif [ "$i" -lt $((w * 2 / 3)) ]; then out+="${BLU}━"
+      else out+="${SKY}━"; fi
+    else
+      out+="${DIM}─"
+    fi
+  done
+  printf '%s%s' "$out" "$RST"
+}
+header_pill() {
+  local st=$1 tx=$2
+  if [ "$USE_COLOR" = 1 ]; then
+    printf '%s %s %s' "$st" "$tx" "$RST"
+  else
+    printf '[%s]' "$tx"
+  fi
 }
 
-page() { # title [subtitle] : renders in-flow without wiping scrollback (\e[3J)
-  echo
-  if [ "$ANIM" = 1 ]; then banner 1; else banner 0; fi
-  echo
-  printf '  %s%s%s%s\n' "$BOLD" "$1" "$RST" "${2:+  ${GRY}$2${RST}}"
-  hr; echo
+banner_frame() { # ver_label mode_label
+  local vlab=${1:-$VER_TAG} mlab=${2:-SINGLE-DAEMON} i inner=72 pad
+  local p_line
+  p_line="$(header_pill "$PILL_VIO" "$vlab")  $(header_pill "$PILL_SKY" "OFFLINE")  $(header_pill "$PILL_GRN" "$mlab")"
+  local l1="Spatial Tunnel Engine · linux/$EXPECTED_ARCH"
+  local l2="github.com/kariztun/Rift · t.me/${META_TELEGRAM#@}"
+  local side=("$p_line" "${GRY}${l1}${RST}" "${DIM}${l2}${RST}")
+  local slens=()
+  vlen "$p_line"; slens[0]=$VLEN
+  slens[1]=${#l1}
+  slens[2]=${#l2}
+  printf '  %s╭%s╮%s\n' "$DIM" "$(rep ─ "$inner")" "$RST"
+  for i in 0 1 2; do
+    pad=$((inner - 2 - 22 - 5 - slens[i]))
+    [ "$pad" -lt 1 ] && pad=1
+    printf '  %s│%s  %s  %s│%s  %s%s%s│%s\n' \
+      "$DIM" "$RST" "$(grad_word_row "${RIFT_WORD[$i]}")" "$DIM" "$RST" \
+      "${side[$i]}" "$(rep ' ' "$pad")" "$DIM" "$RST"
+  done
+  printf '  %s╰%s╯%s\n' "$DIM" "$(rep ─ "$inner")" "$RST"
 }
 
-# ---- step checklist: bounded single-line rows, deferred warnings ----
+banner() {
+  local vlab=${1:-$VER_TAG} mlab=${2:-SINGLE-DAEMON}
+  term_cols
+  if [ "$TERM_COLS" -lt 44 ]; then
+    printf '  %s◈%s %sRIFT%s  %s  %slinux/%s%s\n' "$VIO_HI" "$RST" "$BOLD" "$RST" "$(header_pill "$PILL_VIO" "$vlab")" "$GRY" "$EXPECTED_ARCH" "$RST"
+    return 0
+  fi
+  if [ "$TERM_COLS" -ge 78 ]; then
+    banner_frame "$vlab" "$mlab"
+  else
+    local i
+    for i in 0 1 2; do
+      printf '  %s\n' "$(grad_word_row "${RIFT_WORD[$i]}")"
+    done
+    printf '  %s  %slinux/%s · github.com/kariztun/Rift%s\n' "$(header_pill "$PILL_VIO" "$vlab")" "$GRY" "$EXPECTED_ARCH" "$RST"
+  fi
+}
+
+page() {
+  echo
+  banner "${1:-$VER_TAG}" "${2:-SINGLE-DAEMON}"
+  echo
+}
+
+# ---- Obsidian Pipeline: vertical connected stepper with live progress & step timings ----
 SPIN_FR=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
-CL_LABELS=(); CL_N=0; DETAIL=''; ERRMSG=''; WARNINGS=()
-cl_row() { # idx text : rewrite checklist row idx in place
-  local up=$((CL_N - $1))
+CL_LABELS=(); CL_N=0; CL_DONE=0; CL_TITLE='Installing Rift'; CL_T0=0; CL_STEP_T0=0
+DETAIL=''; ERRMSG=''; WARNINGS=()
+pipe_head_line() {
+  local done=$1 tot=$2 pct=0
+  [ "$tot" -gt 0 ] && pct=$((done * 100 / tot))
+  [ "$pct" -gt 100 ] && pct=100
+  local t_plain; t_plain=$(strip_ansi "$CL_TITLE")
+  local pad=$((30 - ${#t_plain})); [ "$pad" -lt 2 ] && pad=2
+  printf '  %s◆%s  %s%s%s %s%3d%%%s' "$VIO_HI" "$RST" "$CL_TITLE" "$(rep ' ' "$pad")" "$(prog_bar "$done" "$tot" 20)" "$GRN$BOLD" "$pct" "$RST"
+}
+cl_update_head() {
+  [ "$ANIM" = 1 ] || return 0
+  local up=$((CL_N * 2 + 2))
+  printf '\e[%dA\r\e[K%s\e[%dB\r' "$up" "$(pipe_head_line "$CL_DONE" "$CL_N")" "$up"
+}
+cl_row() {
+  local up=$((CL_N * 2 - $1 * 2))
   printf '\e[%dA\r\e[K%s\e[%dB\r' "$up" "$2" "$up"
 }
-cl_init() {
-  local l
-  CL_LABELS=("$@"); CL_N=$#
-  [ "$ANIM" = 1 ] || return 0
-  for l in "$@"; do printf '  %s·%s %s%-15s%s\n' "$GRY" "$RST" "$GRY" "$l" "$RST"; done
+cl_foot() {
+  local line=$1
+  if [ "$ANIM" = 1 ]; then
+    printf '\e[1A\r\e[K%s\e[1B\r' "$line"
+  else
+    printf '%s\n' "$line"
+  fi
 }
-cl_start() { # idx
+cl_init() {
+  local i num
+  CL_LABELS=("$@"); CL_N=$#; CL_DONE=0; CL_T0=$(now_ms)
+  printf '%s\n' "$(pipe_head_line 0 "$CL_N")"
   [ "$ANIM" = 1 ] || return 0
-  local idx=$1 label=${CL_LABELS[$1]}
+  for ((i=0; i<CL_N; i++)); do
+    printf -v num '%02d' $((i + 1))
+    printf '  %s│%s\n' "$DIM" "$RST"
+    printf '  %s○%s  %s%s%s  %s%-12s%s\n' "$DIM" "$RST" "$DIM" "$num" "$RST" "$GRY" "${CL_LABELS[$i]}" "$RST"
+  done
+  printf '  %s╰──%s %sWorking…%s\n' "$DIM" "$RST" "$GRY" "$RST"
+}
+cl_start() {
+  CL_STEP_T0=$(now_ms)
+  [ "$ANIM" = 1 ] || return 0
+  local idx=$1 label=${CL_LABELS[$1]} num
+  printf -v num '%02d' $((idx + 1))
   cur_hide
   (
-    local i=0 t0=$SECONDS up=$((CL_N - idx)) el extra
+    local i=0 t0=$SECONDS up=$((CL_N * 2 - idx * 2)) el extra
     while :; do
       el=$((SECONDS - t0)); extra=''
-      if [ "$el" -ge 1 ]; then extra="${GRY}${el}s${RST}"; fi
-      printf '\e[%dA\r\e[K  %s%s%s %-15s %s\e[%dB\r' "$up" "$CYN" "${SPIN_FR[$i]}" "$RST" "$label" "$extra" "$up"
+      if [ "$el" -ge 1 ]; then extra="${DIM}${el}s${RST}"; fi
+      printf '\e[%dA\r\e[K  %s%s%s  %s%s%s  %s%-12s%s  %s\e[%dB\r' \
+        "$up" "$VIO_HI" "${SPIN_FR[$i]}" "$RST" "$DIM" "$num" "$RST" "$BOLD" "$label" "$RST" "$extra" "$up"
       i=$(( (i+1) % 10 )); sleep 0.1
     done
   ) &
   SPIN_PID=$!
 }
-cl_end() { # idx rc
-  local idx=$1 rc=$2 label=${CL_LABELS[$1]} line det='' max_d
+cl_end() {
+  local idx=$1 rc=$2 label=${CL_LABELS[$1]} line det='' num dur det_col="$GRY" icon dpad max_d=40
   kill_spin
+  printf -v num '%02d' $((idx + 1))
+  dur=$(fmt_dur $(( $(now_ms) - CL_STEP_T0 )))
   term_cols
-  max_d=$((TERM_COLS - 22))
-  if [ -n "$DETAIL" ] && [ "$max_d" -gt 4 ]; then
+  max_d=$((TERM_COLS - 32)); [ "$max_d" -gt 40 ] && max_d=40
+  [ "$max_d" -lt 8 ] && max_d=8
+  if [ -n "$DETAIL" ]; then
     det=$(fit_plain "$DETAIL" "$max_d")
   fi
-  if [ "$rc" -eq 0 ]; then line=$(printf '  %s✔%s %-15s %s' "$GRN" "$RST" "$label" "${det:+$GRY$det$RST}")
-  elif [ "$rc" -eq 2 ]; then line=$(printf '  %s–%s %-15s %s' "$GRY" "$RST" "$label" "${det:+$GRY$det$RST}")
-  else line=$(printf '  %s✘%s %-15s %s' "$RED" "$RST" "$label" "${det:+$GRY$det$RST}"); fi
-  if [ "$ANIM" = 1 ]; then cl_row "$idx" "$line"; cur_show; else printf '%s\n' "$line"; fi
+  if [ "$idx" -eq 1 ] && [ "$rc" -eq 0 ]; then det_col="$GRN"; fi
+  dpad=$((max_d - ${#det})); [ "$dpad" -lt 1 ] && dpad=1
+  if [ "$rc" -eq 0 ]; then
+    icon="${GRN}●${RST}"
+    CL_DONE=$((CL_DONE + 1))
+  elif [ "$rc" -eq 2 ]; then
+    icon="${GRY}–${RST}"
+    CL_DONE=$((CL_DONE + 1))
+  else
+    icon="${RED}✘${RST}"
+    det_col="$RED"
+  fi
+  if [ "$TERM_COLS" -ge 72 ]; then
+    line=$(printf '  %s  %s%s%s  %-12s  %s%s%s%s%s%s%s' "$icon" "$DIM" "$num" "$RST" "$label" "$det_col" "$det" "$RST" "$(rep ' ' "$dpad")" "$DIM" "$dur" "$RST")
+  else
+    line=$(printf '  %s  %s%s%s  %-12s  %s%s%s' "$icon" "$DIM" "$num" "$RST" "$label" "$det_col" "$det" "$RST")
+  fi
+  if [ "$ANIM" = 1 ]; then
+    cl_row "$idx" "$line"
+    cl_update_head
+    cur_show
+  else
+    printf '%s\n' "$line"
+  fi
 }
-run_step() { # idx fn : rc 0 ok, 2 skipped (fn returns 2), else abort
+run_step() {
   local idx=$1 rc; DETAIL=''; ERRMSG=''
   cl_start "$idx"
   "$2"; rc=$?
@@ -293,14 +417,19 @@ run_step() { # idx fn : rc 0 ok, 2 skipped (fn returns 2), else abort
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then echo; die "${ERRMSG:-step failed}"; fi
   return 0
 }
+pipeline_done() {
+  local tot_s
+  tot_s=$(fmt_dur $(( $(now_ms) - CL_T0 )))
+  cl_foot "$(printf '  %s╰──%s %sReady in %s · %s%s' "$DIM" "$RST" "$GRN" "$tot_s" "$1" "$RST")"
+}
 
-box() { # title lines... (rounded corners, dynamic width, vlen-safe truncation)
+box() {
   local w t=$1 l pad t_fit t_len d_len; shift
   box_w; w=$BOXW
   t_fit=$(fit_plain "$t" $((w - 6)))
   t_len=${#t_fit}
   d_len=$((w - t_len - 3)); [ "$d_len" -lt 1 ] && d_len=1
-  printf '  %s╭─ %s%s%s %s╮%s\n' "$GRY" "$RST$BOLD" "$t_fit" "$RST$GRY" "$(rep ─ "$d_len")" "$RST"
+  printf '  %s╭─ %s%s%s %s╮%s\n' "$DIM" "$RST$VIO_HI$BOLD" "$t_fit" "$RST$DIM" "$(rep ─ "$d_len")" "$RST"
   for l in "$@"; do
     vlen "$l"
     if [ "$VLEN" -gt $((w - 2)) ]; then
@@ -309,9 +438,55 @@ box() { # title lines... (rounded corners, dynamic width, vlen-safe truncation)
       VLEN=${#l}
     fi
     pad=$((w - 2 - VLEN)); [ "$pad" -lt 0 ] && pad=0
-    printf '  %s│%s %s%*s %s│%s\n' "$GRY" "$RST" "$l" "$pad" '' "$GRY" "$RST"
+    printf '  %s│%s %s%*s %s│%s\n' "$DIM" "$RST" "$l" "$pad" '' "$DIM" "$RST"
   done
-  printf '  %s╰%s╯%s\n' "$GRY" "$(rep ─ "$w")" "$RST"
+  printf '  %s╰%s╯%s\n' "$DIM" "$(rep ─ "$w")" "$RST"
+}
+
+summary_card() { # title bin_v eng_v cfg_v web_v rb_v cli_v
+  local title=$1 bin_v=$2 eng_v=$3 cfg_v=$4 web_v=$5 rb_v=$6 cli_v=$7
+  term_cols
+  if [ "$TERM_COLS" -lt 78 ]; then
+    box "$title" \
+      "${DIM}Binary   ${RST} ${bin_v}" \
+      "${DIM}Engine   ${RST} ${eng_v}" \
+      "${DIM}Config   ${RST} ${cfg_v}" \
+      "${DIM}Web UI   ${RST} ${web_v}" \
+      "${DIM}Rollback ${RST} ${rb_v}" \
+      "${DIM}CLI      ${RST} ${cli_v}"
+    return 0
+  fi
+  local inner=72 lcol=34 rcol=34 t_fit t_len d_len
+  t_fit=$(fit_plain "$title" $((inner - 6)))
+  t_len=${#t_fit}
+  d_len=$((inner - t_len - 3)); [ "$d_len" -lt 1 ] && d_len=1
+  printf '  %s╭─ %s%s%s %s╮%s\n' "$DIM" "$RST$VIO_HI$BOLD" "$t_fit" "$RST$DIM" "$(rep ─ "$d_len")" "$RST"
+  _srow() {
+    local lk=$1 lv=$2 rk=$3 rv=$4 left right lp rp lv_max=$((lcol - 10)) rv_max=$((rcol - 10))
+    vlen "$lv"
+    if [ "$VLEN" -gt "$lv_max" ]; then lv=$(fit_plain "$(strip_ansi "$lv")" "$lv_max"); fi
+    vlen "$rv"
+    if [ "$VLEN" -gt "$rv_max" ]; then rv=$(fit_plain "$(strip_ansi "$rv")" "$rv_max"); fi
+    left="${DIM}$(printf '%-9s' "$lk")${RST} ${lv}"
+    right="${DIM}$(printf '%-9s' "$rk")${RST} ${rv}"
+    vlen "$left"; lp=$((lcol - VLEN)); [ "$lp" -lt 0 ] && lp=0
+    vlen "$right"; rp=$((rcol - VLEN)); [ "$rp" -lt 0 ] && rp=0
+    printf '  %s│%s %s%*s%s│%s  %s%*s%s│%s\n' \
+      "$DIM" "$RST" "$left" "$lp" '' "$DIM" "$RST" "$right" "$rp" '' "$DIM" "$RST"
+  }
+  _srow "Binary" "$bin_v" "Web UI" "$web_v"
+  _srow "Engine" "$eng_v" "Rollback" "$rb_v"
+  _srow "Config" "$cfg_v" "CLI" "$cli_v"
+  printf '  %s╰%s╯%s\n' "$DIM" "$(rep ─ "$inner")" "$RST"
+}
+
+is_stale() {
+  local pid; pid=$(systemctl show -p MainPID --value "rift@$1" 2>/dev/null)
+  [ -n "$pid" ] && [ "$pid" != 0 ] && [[ "$(readlink "/proc/$pid/exe" 2>/dev/null)" == *"(deleted)"* ]]
+}
+panel_port_of() {
+  [ -f "$CONF/panel.conf" ] || return 0
+  sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p; s/^[[:space:]]*port[[:space:]]*[:=][[:space:]]*\([0-9]*\).*/\1/p; s/^[[:space:]]*listen[[:space:]]*[:=][[:space:]]*[^:]*:\([0-9]*\).*/\1/p' "$CONF/panel.conf" 2>/dev/null | head -1
 }
 
 usage() {
@@ -678,8 +853,18 @@ step_systemd() {
     fi
     DETAIL="riftd.service restarted"
   elif systemctl list-units --type=service --state=running 'rift@*.service' --no-legend 2>/dev/null | grep -q 'rift@'; then
-    WARNINGS+=("Per-unit tunnels (rift@*) are running; restart them when ready to load $VER_TAG.")
-    DETAIL="units updated (per-unit active)"
+    local reloaded=0 u
+    while IFS= read -r u; do
+      [ -n "$u" ] || continue
+      if is_stale "$u"; then
+        systemctl restart "rift@$u" >/dev/null 2>&1 && reloaded=$((reloaded + 1)) || true
+      fi
+    done < <(tunnel_list)
+    if [ "$reloaded" -gt 0 ]; then
+      DETAIL="$reloaded tunnel(s) reloaded ($VER_TAG)"
+    else
+      DETAIL="units active (per-unit)"
+    fi
   elif [ "$PER_UNIT" = "0" ]; then
     if ! systemctl enable --now riftd.service >"$TMP/sys.err" 2>&1; then
       ERRMSG="Failed to enable/start riftd.service: $(head -n 3 "$TMP/sys.err" 2>/dev/null | tr '\n' ' ')"
@@ -717,19 +902,27 @@ step_boost() {
 }
 
 TMP="$(mktemp -d)"
-page "Offline Installer" "$VER_TAG · linux/$EXPECTED_ARCH"
+init_mode_pill="SINGLE-DAEMON"
+[ "$PER_UNIT" = "1" ] && init_mode_pill="PER-UNIT"
+if [ -x "$TARGET" ]; then
+  CL_TITLE="${BOLD}Deploying Rift${RST}"
+else
+  CL_TITLE="${BOLD}Installing Rift${RST}"
+fi
+page "$VER_TAG" "$init_mode_pill"
 cl_init \
-  "Architecture" \
-  "Verify Payload" \
-  "Install Files" \
-  "Systemd Unit" \
-  "Kernel Boost"
+  "Environment" \
+  "Payload" \
+  "Binaries" \
+  "Daemon" \
+  "Kernel"
 
 run_step 0 step_arch
 run_step 1 step_payload
 run_step 2 step_install
 run_step 3 step_systemd
 run_step 4 step_boost
+pipeline_done "all services on $VER_TAG"
 echo
 
 for _w in ${WARNINGS[@]+"${WARNINGS[@]}"}; do warn "$_w"; done
@@ -775,28 +968,49 @@ done < <(tunnel_list)
 
 prev=''; [ -x "$PREV" ] && prev=$("$PREV" -version 2>/dev/null | awk '{print $2; exit}')
 if [ -n "$OLD" ] && [ "${OLD#v}" = "${VERSION#v}" ]; then
-  title="Reinstalled $VER_TAG"
+  title="REINSTALLED · $VER_TAG"
 elif [ -n "$OLD" ]; then
-  title="Updated v${OLD#v} -> $VER_TAG"
+  title="UPGRADED · v${OLD#v} → $VER_TAG"
 else
-  title="Installed $VER_TAG"
+  title="INSTALLED · $VER_TAG"
 fi
 
 mode_label="per-unit"
-[ "$daemon_running" = 1 ] && mode_label="single-daemon (riftd.service)"
-bin_label="$TARGET"
-[ -x "$RPROBE_TARGET" ] && bin_label="$TARGET (+ rprobe)"
-box "$title" \
-  "${GRY}command   ${RST} ${CYN}rift${RST}" \
-  "${GRY}binary    ${RST} $bin_label" \
-  "${GRY}engine    ${RST} $mode_label" \
-  "${GRY}config    ${RST} $CONF · $total tunnel$([ "$total" = 1 ] || echo s) ($running running)" \
-  "${GRY}rollback  ${RST} ${prev:-none}${prev:+ ${GRY}(sudo bash $(basename "$0") --rollback)${RST}}"
+[ "$daemon_running" = 1 ] && mode_label="riftd (single)"
+bin_label="rift"
+[ -x "$RPROBE_TARGET" ] && bin_label="rift + rprobe"
+pport=$(panel_port_of)
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active -q rift-panel.service 2>/dev/null && [ -n "$pport" ]; then
+  web_label="${SKY}:${pport}${RST} ${GRN}active${RST}"
+elif command -v systemctl >/dev/null 2>&1 && systemctl is-active -q rift-panel.service 2>/dev/null; then
+  web_label="${GRN}active${RST}"
+else
+  web_label="${GRY}off${RST}"
+fi
+rb_label="${GRY}none${RST}"
+[ -n "$prev" ] && rb_label="${GRY}${prev} saved${RST}"
+summary_card "$title" \
+  "$bin_label" \
+  "$mode_label" \
+  "${GRY}${CONF} · ${total} tunnel$([ "$total" = 1 ] || echo s)${RST}" \
+  "$web_label" \
+  "$rb_label" \
+  "${VIO_HI}${BOLD}rift${RST}"
 echo
 
 if [ "${RIFT_FROM_MANAGER:-0}" = 1 ]; then exit 0; fi
 
-ok "Done. Run ${BOLD}rift${RST} anytime to open the CLI panel."
+if [ "$IS_TTY" = 1 ] && [ "${RIFT_YES:-0}" != 1 ] && [ "${NONINTERACTIVE:-0}" != 1 ] && [ -r /dev/tty ]; then
+  printf '  %s▸%s  %sPress Enter to open Rift CLI%s  %s(any other key to exit)%s ' "$VIO_HI" "$RST" "$BOLD" "$RST" "$GRY" "$RST"
+  _k=''
+  IFS= read -rsn1 _k </dev/tty || _k='q'
+  printf '\n'
+  if [ -z "$_k" ]; then
+    exec "$TARGET" </dev/tty
+  fi
+else
+  printf '  %s●%s  Ready. Run %srift%s anytime to open the CLI.\n' "$GRN" "$RST" "$BOLD$VIO_HI" "$RST"
+fi
 exit 0
 __PAYLOAD_BELOW__
 HEADEREOF
