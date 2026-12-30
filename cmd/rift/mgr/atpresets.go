@@ -12,14 +12,22 @@ import (
 // c through Cloudflare, r reverse), so they keep working when labels change.
 var atSelects = map[string]func(variant) bool{
 	"direct": func(v variant) bool { return v.Kind == "d" && !isExtCarrier(v.Car) },
+	"gaming": func(v variant) bool {
+		if v.Kind == "r" {
+			return v.Car == "gre"
+		}
+		return v.Kind == "d" && (v.Car == "ipip" || v.Car == "gre" || v.Car == "udp" || v.Car == "icmp" ||
+			v.Car == "ptcp" || v.Car == "fou-gre" || v.Car == "gue-ipip")
+	},
 	"custom": func(v variant) bool { return slices.Contains(atOnly, avKey(v)) },
 	"all":    func(variant) bool { return true }, // every row, without the anti-censor grids
 }
 
 var (
-	atOnly    []string // --carriers: the row keys of the custom preset
-	atMissing string   // the ones the exit server's plan does not have
-	atNoCDN   string   // the ones that need a Cloudflare domain, on a tunnel without one
+	atOnly        []string // --carriers: the row keys of the custom preset
+	atMissing     string   // the ones the exit server's plan does not have
+	atNoCDN       string   // the ones that need a Cloudflare domain, on a tunnel without one
+	atIPv6Skipped string   // IPv4-only gaming carriers skipped because peer is IPv6
 )
 
 var carrierKeyRe = regexp.MustCompile(`^[a-z0-9-]+/(d|c|r|d/hop)$`)
@@ -37,7 +45,7 @@ func vCarrierKeys(s string) ([]string, bool) {
 
 func atTestOK(p string) bool {
 	switch p {
-	case "all", "normal", "direct", "reverse", "fast", "anti", "custom":
+	case "all", "normal", "direct", "reverse", "gaming", "fast", "anti", "custom":
 		return true
 	}
 	return false
@@ -57,9 +65,28 @@ func autoVariantsSelect(tok Token, keep func(variant) bool) {
 	}
 	av = slices.DeleteFunc(rows, func(v variant) bool { return !keep(v) })
 	ar = make([]result, len(av))
-	atScreenSkipped, atMissing, atNoCDN = "", "", ""
+	atScreenSkipped, atMissing, atNoCDN, atIPv6Skipped = "", "", "", ""
 	if saved == "all" {
 		atScreenSkipped = skipped
+	}
+	if saved == "gaming" && (isIPv6(atAddr) || NI.IPv6) {
+		var v4miss []string
+		planD := planPart(tok.Auto, "d")
+		hasRow := func(c, kind string) bool {
+			return slices.ContainsFunc(av, func(v variant) bool { return v.Car == c && v.Kind == kind })
+		}
+		if !hasRow("icmp", "d") {
+			v4miss = append(v4miss, "icmp")
+		}
+		for _, c := range []string{"gre", "ipip", "ptcp"} {
+			if planHas(planD, c) && !hasRow(c, "d") {
+				v4miss = append(v4miss, c)
+			}
+		}
+		if !hasRow("gre", "r") {
+			v4miss = append(v4miss, "gre reverse")
+		}
+		atIPv6Skipped = strings.Join(v4miss, ", ")
 	}
 	if saved == "custom" {
 		var miss, cdn []string
@@ -87,6 +114,8 @@ func atWants(kind string) (want, only bool) {
 	switch atPreset {
 	case "fast", "anti", "extended", "direct":
 		return false, false
+	case "gaming":
+		return kind == "r", false
 	case "reverse":
 		return kind == "r", kind == "r"
 	case "custom":
@@ -182,6 +211,12 @@ func atAskCarriers() bool {
 }
 
 func atMissingNote() {
+	if atIPv6Skipped != "" {
+		Warn("Skipped over IPv6 (IPv4 only): " + atIPv6Skipped + " — turn IPv6 off to test raw gaming carriers.")
+		if machineOut() {
+			fmt.Fprintln(Stdout, "ATSKIPV6="+atIPv6Skipped)
+		}
+	}
 	if atNoCDN != "" {
 		Hint("Not tested through Cloudflare, this tunnel has no Cloudflare domain: " + atNoCDN)
 	}

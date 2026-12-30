@@ -153,15 +153,26 @@ func Badge(s string) string {
 
 // ---- frames: flicker-free full-screen redraw ----
 
+// lastFrame caches the most recent TTY frame so idle 1s ticks with identical
+// content write zero bytes over SSH.
+var lastFrame string
+
+func resetFrame() { lastFrame = "" }
+
 // Frame draws buf over the previous frame: home the cursor, end every line with
-// erase-to-end, erase below. Off a tty it just prints.
+// erase-to-end, erase below, wrapped in DEC synchronized output with the cursor
+// hidden to eliminate flicker and tearing. Off a tty it just prints.
 func Frame(buf *bytes.Buffer) {
 	if !IsTTY {
 		Stdout.Write(buf.Bytes())
 		return
 	}
 	s := strings.ReplaceAll(buf.String(), "\n", "\x1b[K\n")
-	fmt.Fprint(Stdout, "\x1b[H"+s+"\x1b[J")
+	if s == lastFrame {
+		return
+	}
+	lastFrame = s
+	_, _ = io.WriteString(Stdout, "\x1b[?2026h\x1b[?25l\x1b[H"+s+"\x1b[J\x1b[?2026l")
 }
 
 // Title prints a sleek subpage heading with a diamond accent and subtle rule.

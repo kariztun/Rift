@@ -425,7 +425,7 @@ func (s *Server) apiTune(c *call) {
 }
 
 var (
-	testPresets = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "all": true, "extended": true, "direct": true}
+	testPresets = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "all": true, "extended": true, "direct": true, "gaming": true}
 	picks       = map[string]bool{"": true, "best": true, "bond": true}
 	labelRe     = regexp.MustCompile(`^[A-Za-z0-9 :./_+()·-]{1,64}$`) // "l2tpv3 (shape only)", "wss · chrome+ech"
 	// one row of a carrier test: carrier/kind, d direct, c through Cloudflare, r reverse (5.0.0)
@@ -833,10 +833,11 @@ func (s *Server) apiDelete(c *call) {
 
 var kharejCarriers = map[string]bool{"auto": true, "wss": true, "grpc": true, "tcp": true, "tls": true, "ws": true,
 	"h2": true, "h2c": true, "stealth": true, "sudoku": true, "xhttp": true, "vision": true, "chameleon": true,
-	"udp": true, "udp-hop": true, "icmp": true, "ptcp": true, "spray": true, "gre": true, "ipip": true,
+	"udp": true, "udp-hop": true, "icmp": true, "ptcp": true, "spray": true, "gre": true, "ipip": true, "ipip+gre": true,
+	"fou-gre": true, "gue-ipip": true,
 	"gre-tcp": true, "ipip-tcp": true,
 	"reverse-tcp": true, "reverse-tls": true, "reverse-wss": true, "reverse-ws": true, "reverse-grpc": true,
-	"reverse-h2": true, "reverse-h2c": true, "reverse-udp": true,
+	"reverse-h2": true, "reverse-h2c": true, "reverse-udp": true, "reverse-gre": true,
 	"reverse-stealth": true, "reverse-sudoku": true, "reverse-xhttp": true, "reverse-vision": true, "reverse-chameleon": true}
 
 func (s *Server) apiCheckPorts(c *call) {
@@ -867,6 +868,7 @@ func (s *Server) apiNew(c *call) {
 		Use                                                       []string // tested rows of the pairing test: no new test (4.5.1)
 		Carriers                                                  []string // the ticked rows of a test (5.0.0)
 		IPv6                                                      bool     // link the two servers over IPv6 (5.0.2)
+		Gaming                                                    bool     // low-latency anti-desync gaming profile
 	}
 	if c.json(&in) != nil {
 		c.fail(http.StatusBadRequest, "bad request")
@@ -921,15 +923,26 @@ func (s *Server) apiNew(c *call) {
 		c.fail(http.StatusBadRequest, "Domain / cover site: a name like cdn.example.com or www.microsoft.com, for an auto, direct CDN (wss, grpc, ws, xhttp), or vision tunnel.")
 		return
 	}
+	wantGaming := in.Gaming || in.Test == "gaming" || in.Carrier == "ipip+gre"
 	iranArgs := func(tok string) []string {
 		a := []string{"iran", "--token", tok, "--map", in.Map}
 		if in.Name != "" {
 			a = append(a, "--name", in.Name)
 		}
-		if in.IPv6 {
+		v4OnlyCreate := in.Test == "gaming" || in.Carrier == "ipip" || in.Carrier == "gre" || in.Carrier == "ipip+gre" || in.Carrier == "icmp" || in.Carrier == "ptcp" || in.Carrier == "reverse-gre"
+		if in.IPv6 && !v4OnlyCreate {
 			a = append(a, "--ipv6")
 		}
+		if wantGaming {
+			a = append(a, "--gaming")
+		}
+		if in.Carrier == "ipip+gre" {
+			return append(a, "--use", "ipip,gre", "--bond-mode", "replicate", "--yes")
+		}
 		if len(in.Use) > 0 {
+			if wantGaming && len(in.Use) > 1 {
+				a = append(a, "--bond-mode", "replicate")
+			}
 			return append(a, "--use", strings.Join(in.Use, ","), "--yes")
 		}
 		if len(in.Carriers) > 0 {
@@ -980,8 +993,11 @@ func (s *Server) apiNew(c *call) {
 		}
 		id, err := s.jobs.doID("create", "New tunnel on the exit server and here", c.sess.User, func(id string, say func(string, ...any)) error {
 			kcar := in.Carrier
-			if kcar == "udp-hop" {
+			switch kcar {
+			case "udp-hop":
 				kcar = "udp" // udp-hop is a client-side flag on top of the udp server carrier
+			case "ipip+gre":
+				kcar = "auto" // exit opens both ipip & gre; auto-trim drops the rest after Iran connects
 			}
 			say("Creating the tunnel on the exit server (%s, ports %s) ...", in.Carrier, strings.Join(kports, ","))
 			far, tok, err := s.be.KharejCreate(viaName, in.Name, kcar, strings.Join(kports, ","), in.Domain)
@@ -991,6 +1007,13 @@ func (s *Server) apiNew(c *call) {
 			}
 			if err != nil {
 				return err
+			}
+			if wantGaming {
+				if _, refused, gerr := s.be.KharejCall(viaName, "tunnel.edit", map[string]any{"name": far, "set": map[string]string{"gaming": "true"}}); gerr != nil || refused != "" {
+					say("warning: could not enable gaming mode on exit server (%v %s); set gaming: true there too for full effect", gerr, refused)
+				} else {
+					say("Gaming mode enabled on exit server (%s).", far)
+				}
 			}
 			say("The exit server made it. Writing this side and starting it ...")
 			here := in.Name // left empty, the entry side picks one and prints it

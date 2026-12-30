@@ -195,7 +195,7 @@ func isCDNCarrier(c string) bool {
 }
 
 // bash is_rev_capable(): carriers with a reverse mode.
-func isRevCapable(c string) bool { return c == "icmp" || isRpool(c) }
+func isRevCapable(c string) bool { return c == "icmp" || c == "gre" || isRpool(c) }
 
 // bash cf_port_ok(): Cloudflare-proxyable port for this carrier.
 func cfPortOK(carrier, port string) bool {
@@ -623,7 +623,7 @@ func yamlKey(line string) string {
 
 func isHelperKey(k string) bool {
 	switch k {
-	case "limits", "max-mbps", "fec", "fec-on-loss", "fec-off-loss", "win-max", "loss-ceiling",
+	case "limits", "max-mbps", "fec", "fec-on-loss", "fec-off-loss", "win-max", "loss-ceiling", "gaming",
 		"shape-data", "noise", "noise-bps", "noise-window", "state-dir", "state-save",
 		"allow-clients", "allow-clients-file", "kernel-forward":
 		return true
@@ -1106,7 +1106,8 @@ func companionCreate(name, ip string, noStart bool) error {
 	noteReverseMove(name, strings.TrimSpace(mustRead(filepath.Join(P.Conf, name+".iranip"))), ip)
 	os.WriteFile(filepath.Join(P.Conf, name+".iranip"), []byte(ip+"\n"), 0o600)
 	if fileExists(f) && strings.TrimSpace(mustRead(filepath.Join(P.Conf, name+".iranip"))) == ip &&
-		(Cfg(r, "peer-icmp") == ip || strings.Contains(mustRead(f), "Iran "+ip+")")) {
+		(Cfg(r, "peer-icmp") == ip || strings.Contains(mustRead(f), "Iran "+ip+")")) &&
+		(!isIPv4(ip) || !carrierOkHere("gre") || strings.Contains("+"+Cfg(r, "carrier")+"+", "+gre+")) {
 		return nil
 	}
 	tok, err := readTokFile(name)
@@ -1121,6 +1122,9 @@ func companionCreate(name, ip string, noStart bool) error {
 	cars := ""
 	if isIPv4(ip) {
 		cars = "icmp"
+		if carrierOkHere("gre") {
+			cars = "icmp+gre"
+		}
 	}
 	for _, c := range strings.Split(rp, ",") {
 		cars = joinPlus(cars, strings.SplitN(c, ":", 2)[0])
@@ -1133,6 +1137,9 @@ func companionCreate(name, ip string, noStart bool) error {
 	b.WriteString("reverse: true\n")
 	if isIPv4(ip) {
 		b.WriteString("peer-icmp: " + ip + "\n")
+		if carrierOkHere("gre") {
+			b.WriteString("peer-gre: " + ip + "\n")
+		}
 	}
 	for _, c := range strings.Split(rp, ",") {
 		cn := strings.SplitN(c, ":", 2)[0]
@@ -1426,21 +1433,29 @@ func autoSetCarriers(name, direct, reverse string) error {
 		if !fileExists(f) {
 			return nil
 		}
-		ip := Cfg(name+"-r", "peer-icmp")
+		ip := orStr(Cfg(name+"-r", "peer-icmp"), Cfg(name+"-r", "peer-gre"))
 		if ip == "" {
 			ip = strings.SplitN(mustRead(filepath.Join(P.Conf, name+".iranip")), "\n", 2)[0]
 		}
 		var cars, blk []string
 		for _, c := range strings.Fields(reverse) {
-			if c == "icmp" && !isIPv4(ip) {
+			if (c == "icmp" || c == "gre") && !isIPv4(ip) {
 				continue
 			}
 			cars = append(cars, c)
-			if p := planPort(r, c); p != "" && ip != "" {
+			if c == "icmp" || c == "gre" {
+				if ip != "" {
+					blk = append(blk, fmt.Sprintf("peer-%s: %s", c, ip))
+				}
+			} else if p := planPort(r, c); p != "" && ip != "" {
 				blk = append(blk, fmt.Sprintf("peer-%s: %s", c, JoinHP(ip, p)))
 			}
 		}
-		replaceCarrierBlock(f, strings.Join(cars, "+"), blk, []string{"peer-icmp"})
+		var keep []string
+		if ip == "" {
+			keep = []string{"peer-icmp", "peer-gre"}
+		}
+		replaceCarrierBlock(f, strings.Join(cars, "+"), blk, keep)
 	}
 	return nil
 }
@@ -1494,7 +1509,7 @@ func fwPortList(carriers []string, planD string) []string {
 
 // auto_plan_lists — AP_D, AP_R; shaped entries are hidden units, not bond legs (B3).
 func autoPlanLists(plan string) (apD, apR []string) {
-	apD, apR = []string{"icmp"}, []string{"icmp"}
+	apD, apR = []string{"icmp"}, []string{"icmp", "gre"}
 	for _, c := range strings.Split(planPart(plan, "d"), ",") {
 		n := strings.SplitN(c, ":", 2)[0]
 		if isExtCarrier(n) || n == "icmp" || n == "" {
@@ -2190,6 +2205,9 @@ func autoVariants(tok Token) {
 	if isIPv4(atAddr) && atCanDial("icmp") {
 		avAdd("icmp reverse", "icmp", "r", atAddr, "", "", "", "", "", "", "", "")
 	}
+	if isIPv4(atAddr) && atCanDial("gre") && carrierOkHere("gre") {
+		avAdd("gre reverse", "gre", "r", atAddr, "", "", "", "", "", "", "", "")
+	}
 	for _, c := range strings.Split(r, ",") { // reverse plan: icmp first, then udp and pool legs
 		name := strings.SplitN(c, ":", 2)[0]
 		p := planEntryPort(c)
@@ -2298,6 +2316,14 @@ func atToT(sel []int) (atChoice, error) {
 	}
 	atSplitUp, atSplitDown = -1, -1
 	if len(sel) > 1 {
+		seen := map[string]string{}
+		for _, i := range sel {
+			car := av[i].Car
+			if prev, dup := seen[car]; dup {
+				return c, fmt.Errorf("Cannot join %s and %s: both use the same '%s' carrier (pick one, or pair with a different carrier).", prev, av[i].Label, car)
+			}
+			seen[car] = av[i].Label
+		}
 		if av[sel[0]].Kind == "r" {
 			var cars, extra []string
 			for _, i := range sel {
@@ -2564,6 +2590,7 @@ func atResetRunState() {
 	atNote = ""
 	atPlan = ""
 	atStreams = 0
+	atGamingN = 50
 	atSplitUp = -1
 	atSplitDown = -1
 }
@@ -2828,11 +2855,15 @@ func atNowEmit(i int) {
 }
 
 // atEmit writes one line per probe for the web panel's job view (non-interactive runs only):
-// ATROW=ok|label|down|up|rtt or ATROW=fail|label|why. It prints even when atQuiet hides the table.
+// ATROW=ok|label|down|up|rtt[|jitter|maxRtt|loss|1] or ATROW=fail|label|why. It prints even when atQuiet hides the table.
 func atEmit(i int) {
 	row := fmt.Sprintf("fail|%s|%s", av[i].Label, ar[i].Why)
 	if ar[i].OK {
-		row = fmt.Sprintf("ok|%s|%.1f|%.1f|%.0f", av[i].Label, ar[i].Down, ar[i].Up, ar[i].RTT)
+		if ar[i].Gaming {
+			row = fmt.Sprintf("ok|%s|0.0|0.0|%.1f|%.1f|%.1f|%.1f|1", av[i].Label, ar[i].RTT, ar[i].Jitter, ar[i].MaxRTT, ar[i].Loss)
+		} else {
+			row = fmt.Sprintf("ok|%s|%.1f|%.1f|%.0f", av[i].Label, ar[i].Down, ar[i].Up, ar[i].RTT)
+		}
 	}
 	atDone = append(atDone, row)
 	if machineOut() {
@@ -2919,6 +2950,9 @@ func atProbeRun(i, waitSecs int, measure bool) {
 		return
 	}
 	args := []string{"-mode", "client", "-carrier", av[i].Car, "-peer", av[i].Peer}
+	if atPreset == "gaming" {
+		args = append(args, "-gaming")
+	}
 	if atKeyFile != "" {
 		args = append(args, "-key-file", atKeyFile)
 	}
@@ -3134,6 +3168,9 @@ func autoConnectFirst(tok Token) (atChoice, error) {
 // 4.6.3+ servers cap reverse dial backoff at 10 s, and 36 s also covers older servers' 30 s backoff + handshake.
 func atWaitFor(v variant) int {
 	if v.Kind == "r" {
+		if v.Car == "gre" || v.Car == "icmp" {
+			return 12
+		}
 		return 36
 	}
 	return 8
@@ -3209,10 +3246,29 @@ var (
 // p1Speedtest: one direction of a probe client's built-in speed test; the live
 // form is speedtestLive (sysd.go wiring), the var default keeps tests inert.
 var p1Speedtest = func(mp int, dir string) (ok bool, mbps float64) { return false, 0 }
+var p1GamingProbe = func(mp, count, intervalMS int) (ok, unsupported bool, avg, maxRtt, jitter, loss float64, why string) {
+	return false, true, 0, 0, 0, 0, ""
+}
+var atGamingN = 50
 
-// at_measure — speed test on a running client (down then up).
+// at_measure — gaming echo probe (when preset is gaming) or speed test on a running client (down then up).
 func atMeasure(i, mp int) {
 	ar[i] = result{}
+	if atPreset == "gaming" {
+		ok, unsupported, avg, maxR, jitter, loss, why := p1GamingProbe(mp, atGamingN, 100)
+		if atAct != "" {
+			ar[i].Why = "skipped"
+			return
+		}
+		if ok {
+			ar[i] = result{OK: true, RTT: avg, Jitter: jitter, MaxRTT: maxR, Loss: loss, Gaming: true}
+			return
+		}
+		if !unsupported {
+			ar[i].Why = orStr(why, "gaming probe failed")
+			return
+		}
+	}
 	if ok, mb := p1Speedtest(mp, "down"); ok {
 		ar[i].Down = mb
 		if ok, mb := p1Speedtest(mp, "up"); ok {
@@ -3312,6 +3368,7 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		}
 		rows = append(rows,
 			row("Enter", "Normal", "direct, CDN & reverse", atEstNormal),
+			row("g", "Gaming", "ipip, gre, udp, udp-hop · by ping", "~1 min"),
 			row("o", "Direct only", "this server dials out", atEstDirect),
 			row("r", "Reverse only", "the exit server dials here", atEstReverse),
 			row("f", "Anti-censor quick", "rst/synrst on tcp/tls/wss", atEstFast),
@@ -3325,6 +3382,8 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		switch k {
 		case "enter":
 			return "normal", nil
+		case "g", "G":
+			return "gaming", nil
 		case "f", "F":
 			return "fast", nil
 		case "o", "O":
@@ -3394,7 +3453,7 @@ func autoIranFront(tok Token) (atChoice, error) {
 	atMB = 8
 	atSkip = ""
 	defer autoTest(tok)()
-	rank := autoRefine(atRank(av, ar, ""))
+	rank := autoRefine(atRank(av, ar, atRankPolicy()))
 	if len(rank) == 0 {
 		atNone()
 		return c, errNoCarrier
@@ -3446,7 +3505,14 @@ func atPickFromSaved(tok Token, from string, nonInteractive bool, niPick string)
 			down, _ := strconv.ParseFloat(f[2], 64)
 			up, _ := strconv.ParseFloat(f[3], 64)
 			rtt, _ := strconv.ParseFloat(f[4], 64)
-			byLabel[f[1]] = result{OK: true, Down: down, Up: up, RTT: rtt}
+			res := result{OK: true, Down: down, Up: up, RTT: rtt}
+			if len(f) >= 9 {
+				res.Jitter, _ = strconv.ParseFloat(f[5], 64)
+				res.MaxRTT, _ = strconv.ParseFloat(f[6], 64)
+				res.Loss, _ = strconv.ParseFloat(f[7], 64)
+				res.Gaming = f[8] == "1"
+			}
+			byLabel[f[1]] = res
 		case "fail":
 			byLabel[f[1]] = result{Why: strings.Join(f[2:], "|")}
 		}
@@ -3557,8 +3623,12 @@ func autoRefine(rank []int) []int {
 		}
 		fmt.Fprintf(Stdout, "ATREFINE=%s\n", strings.Join(labs, "|"))
 	}
-	saved, savedStreams := atMB, atStreams
-	atStreams = 16
+	saved, savedStreams, savedGN := atMB, atStreams, atGamingN
+	if atPreset == "gaming" {
+		atGamingN = 80
+	} else {
+		atStreams = 16
+	}
 	kickedRev := false
 	for _, i := range top {
 		if av[i].Kind == "r" && !kickedRev {
@@ -3585,8 +3655,8 @@ func autoRefine(rank []int) []int {
 		}
 		atEmit(i)
 	}
-	atMB, atStreams = saved, savedStreams
-	return atRank(av, ar, "")
+	atMB, atStreams, atGamingN = saved, savedStreams, savedGN
+	return atRank(av, ar, atRankPolicy())
 }
 
 // at_choose — pick from the table. Non-interactive: --pick best|bond|rbond|N|N,N.
@@ -3606,7 +3676,14 @@ func atBondBest(rank []int) []int {
 		if lead < 0 {
 			lead = i
 		}
-		if side(i) != side(lead) || cars[av[i].Car] || ar[i].Down < ar[lead].Down*0.5 {
+		if side(i) != side(lead) || cars[av[i].Car] {
+			continue
+		}
+		if ar[lead].Gaming {
+			if gamingScore(ar[i]) > gamingScore(ar[lead])*1.35+15 {
+				continue
+			}
+		} else if ar[i].Down < ar[lead].Down*0.5 {
 			continue
 		}
 		cars[av[i].Car] = true
@@ -3999,6 +4076,10 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 	}
 	_ = writeFile0600(f, strings.Join(out, "\n")+"\n")
 	_ = SetValue(name, "carrier", ch.Carrier)
+	if strings.Contains(ch.Carrier, "+") && Cfg(name, "gaming") == "true" && Cfg(name, "bond-mode") == "" {
+		_ = SetValue(name, "bond-mode", "replicate")
+		Hint("Gaming mode active: bond-mode set to replicate (zero packet reordering).")
+	}
 	// A working fake-SNI/pool-rotate combination survives a type switch only while the new carrier set has a pool
 	// leg, this side is the dialer, and the chosen variant did not specify its own anti-censor config (4.6.5).
 	keepPoolAC := IsPoolList(ch.Carrier) && ((ch.Rev == "1" && Role(name) == "Kharej") || (ch.Rev != "1" && Role(name) == "Iran"))
@@ -4131,7 +4212,7 @@ func syncKharejSplitBond(name string, ch atChoice, warn bool) bool {
 // 10 % (one run is noisy). Probes are fixed at AT_TUNE_PROBE_MB each way (D8).
 func atTune(sel []int) (tune string, keys []string, mb int) {
 	tune, keys, mb = "", nil, 0
-	if len(sel) == 0 {
+	if atPreset == "gaming" || len(sel) == 0 {
 		return
 	}
 	for _, idx := range sel {
@@ -4241,7 +4322,14 @@ func autoSavedRows(name string) (int64, string, map[string]result, []string) {
 			down, _ := strconv.ParseFloat(f[2], 64)
 			up, _ := strconv.ParseFloat(f[3], 64)
 			rtt, _ := strconv.ParseFloat(f[4], 64)
-			byLabel[f[1]] = result{OK: true, Down: down, Up: up, RTT: rtt}
+			res := result{OK: true, Down: down, Up: up, RTT: rtt}
+			if len(f) >= 9 {
+				res.Jitter, _ = strconv.ParseFloat(f[5], 64)
+				res.MaxRTT, _ = strconv.ParseFloat(f[6], 64)
+				res.Loss, _ = strconv.ParseFloat(f[7], 64)
+				res.Gaming = f[8] == "1"
+			}
+			byLabel[f[1]] = res
 		case "fail":
 			byLabel[f[1]] = result{Why: strings.Join(f[2:], "|")}
 		}
@@ -4288,6 +4376,11 @@ func autoSwitchFromSaved(name string, tok Token) (bool, error) {
 	if atPreset = orStr(savedPreset, "normal"); atPreset == "custom" || !atTestOK(atPreset) {
 		atPreset = "all"
 	}
+	if atPreset == "gaming" && isIPv6(hostOf(tok.Peer)) {
+		if v4, _ := ip6Pair(name); isIPv4(v4) {
+			tok.Peer = swapHost(tok.Peer, hostOf(tok.Peer), v4)
+		}
+	}
 	autoVariants(tok)
 	ar = make([]result, len(av))
 	for i := range av {
@@ -4295,7 +4388,7 @@ func autoSwitchFromSaved(name string, tok Token) (bool, error) {
 			ar[i] = r
 		}
 	}
-	rank := atRank(av, ar, "")
+	rank := atRank(av, ar, atRankPolicy())
 	if len(rank) == 0 {
 		Hint("Saved results do not match this tunnel's current plan; running a fresh test instead.")
 		return false, nil
@@ -4368,6 +4461,12 @@ func autoTestCmd(name string) error {
 		return nil
 	}
 	atPreset = preset
+	if atPreset == "gaming" && isIPv6(hostOf(tok.Peer)) {
+		if v4, _ := ip6Pair(name); isIPv4(v4) {
+			tok.Peer = swapHost(tok.Peer, hostOf(tok.Peer), v4)
+			Hint("Gaming test uses IPv4 (" + v4 + ") so raw protocols (IPIP, GRE, ICMP) can be tested; switching to a result moves this tunnel back to IPv4.")
+		}
+	}
 	reopened := false
 	trimmed := false
 	if ft == nil {
@@ -4382,7 +4481,7 @@ func autoTestCmd(name string) error {
 	if ft == nil { // a fixed tunnel's live carrier is not a row of the test tunnel's plan
 		atProbeLiveTunnel(name, 8)
 	}
-	rank := autoRefine(atRank(av, ar, ""))
+	rank := autoRefine(atRank(av, ar, atRankPolicy()))
 	atSaveResults(name)
 	if len(rank) == 0 {
 		atNone()
@@ -4441,6 +4540,15 @@ func autoUse(name, labels string) error {
 	want := strings.Split(labels, ",")
 	atTunnel = name
 	sel, ok := atFindTested(tok, want)
+	if !ok {
+		if v4, v6 := ip6Pair(name); isIPv4(v4) && v6 != "" {
+			tok4 := tok
+			tok4.Peer = swapHost(tok4.Peer, hostOf(tok4.Peer), v4)
+			if sel4, ok4 := atFindTested(tok4, want); ok4 {
+				tok, sel, ok = tok4, sel4, true
+			}
+		}
+	}
 	if !ok {
 		return fmt.Errorf("'%s' is not a variant of this tunnel's auto plan.", labels)
 	}
@@ -4508,6 +4616,11 @@ func autoUseMixed(name string, dir, rev []int) error {
 	}
 	atPicks = labels
 	atSaveUse(name)
+	if strings.Contains(Cfg(name, "carrier"), "+") && Cfg(name, "gaming") == "true" && Cfg(name, "bond-mode") == "" {
+		_ = SetValue(name, "bond-mode", "replicate")
+		_ = Restart(Unit(name))
+		Hint("Gaming mode active: bond-mode set to replicate (zero packet reordering).")
+	}
 	syncKharejAutoTrim(name)
 	if len(failed) > 0 {
 		return fmt.Errorf("%s runs on %s; these reverse legs did not come up and were left out: %s", name, Cfg(name, "carrier"), strings.Join(failed, ", "))
@@ -4766,8 +4879,17 @@ func atProbeLiveTunnel(n string, mb int) {
 // reuses it instead of asking again (field report 2026-12-04: two test menus, worded differently, back to back).
 var atPresetSticky string
 
+func atRankPolicy() string {
+	if atPreset == "gaming" {
+		return "latency"
+	}
+	return ""
+}
+
 func atPresetLabel(p string) string {
 	switch p {
+	case "gaming":
+		return "Gaming (low-latency)"
 	case "fast":
 		return "Anti-censor quick"
 	case "anti":

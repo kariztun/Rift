@@ -63,6 +63,69 @@ func TestSelectPresets(t *testing.T) {
 	}
 }
 
+func TestGamingPresetVariantsAndIPv6(t *testing.T) {
+	scepterCarrierTestConf(t)
+	old, oldP, oldV6 := engineVer, atPreset, NI.IPv6
+	defer func() { engineVer, atPreset, NI.IPv6, atIPv6Skipped = old, oldP, oldV6, "" }()
+	engineVer = func() string { return "5.1.0" }
+	NI.IPv6 = false
+
+	tokPlan := "d=udp:14443,tcp:14444,gre,ipip,ptcp:14448,fou-gre:14449,gue-ipip:14450"
+	atPreset = "gaming"
+	autoVariants(Token{Carrier: "auto", Peer: "203.0.113.10", Auto: tokPlan})
+	var got4 []string
+	for _, v := range av {
+		got4 = append(got4, avKey(v))
+	}
+	want4 := []string{"icmp/d", "udp/d", "udp/d/hop", "gre/d", "ipip/d", "gre/r", "ptcp/d", "fou-gre/d", "gue-ipip/d"}
+	if !slices.Equal(got4, want4) || atIPv6Skipped != "" {
+		t.Fatalf("gaming IPv4: got %v (skipv6=%q), want %v", got4, atIPv6Skipped, want4)
+	}
+
+	atPreset = "gaming"
+	autoVariants(Token{Carrier: "auto", Peer: "[2001:db8::1]:14443", Auto: tokPlan})
+	var got6 []string
+	for _, v := range av {
+		got6 = append(got6, avKey(v))
+	}
+	want6 := []string{"udp/d", "udp/d/hop", "fou-gre/d", "gue-ipip/d"}
+	if !slices.Equal(got6, want6) || atIPv6Skipped != "icmp, gre, ipip, ptcp, gre reverse" {
+		t.Fatalf("gaming IPv6: got %v (skipv6=%q), want %v (skipv6=\"icmp, gre, ipip, ptcp, gre reverse\")", got6, atIPv6Skipped, want6)
+	}
+}
+
+func TestAtRankGamingScore(t *testing.T) {
+	vs := []variant{
+		{Label: "udp", Car: "udp", Kind: "d"},
+		{Label: "gre reverse", Car: "gre", Kind: "r"},
+	}
+	rs := []result{
+		{OK: true, RTT: 70, Jitter: 12, MaxRTT: 140, Loss: 4.0, Gaming: true}, // score = 70 + 24 + 40 = 134
+		{OK: true, RTT: 78, Jitter: 1.5, MaxRTT: 84, Loss: 0.0, Gaming: true}, // score = 78 + 3 + 0 = 81
+	}
+	rank := atRank(vs, rs, "latency")
+	if !slices.Equal(rank, []int{1, 0}) {
+		t.Fatalf("gaming rank = %v, want [1 0] (stable gre reverse beats jittery/lossy udp)", rank)
+	}
+}
+
+func TestAtToTDuplicateBaseCarrier(t *testing.T) {
+	oldAV, oldPicks, oldSU, oldSD := av, atPicks, atSplitUp, atSplitDown
+	defer func() { av, atPicks, atSplitUp, atSplitDown = oldAV, oldPicks, oldSU, oldSD }()
+	atSplitUp, atSplitDown = -1, -1
+	av = []variant{
+		{Label: "udp", Car: "udp", Kind: "d", Peer: "203.0.113.10:14443"},
+		{Label: "udp hop", Car: "udp", Kind: "d", Peer: "203.0.113.10:14443", X: "-udp-hop=12"},
+	}
+	_, err := atToT([]int{0, 1})
+	if err == nil {
+		t.Fatal("expected error when joining udp and udp hop")
+	}
+	if !strings.Contains(err.Error(), "both use the same 'udp' carrier") || strings.Contains(err.Error(), "shaped carriers") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestCarrierKeys(t *testing.T) {
 	for _, bad := range []string{"", "tcp", "tcp/x", "tcp/d,", "tcp/d;rm", "tcp/r/hop"} {
 		if _, ok := vCarrierKeys(bad); ok {

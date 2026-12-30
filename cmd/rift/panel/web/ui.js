@@ -26,6 +26,7 @@ export const store={get(k){try{return localStorage.getItem(k)}catch(e){return nu
 /* ---- numbers and dates ---- */
 export const mb=b=>b/1048576;
 export const rate=b=>{const v=mb(b||0);return v>=100?v.toFixed(0):v>=10?v.toFixed(1):v.toFixed(2)};
+export const rateText=b=>{b=b||0;if(b<=0)return'0.00 MB/s';if(b<10240)return b>=102.4?(b/1024).toFixed(1)+' KB/s':Math.round(b)+' B/s';return rate(b)+' MB/s'};
 export function bytesParts(b){const u=['B','KB','MB','GB','TB','PB'];let i=0;b=b||0;while(b>=1000&&i<5){b/=1024;i++}return[i<1?b.toFixed(0):b>=100?b.toFixed(0):b.toFixed(b<10?2:1),u[i]]}
 export const bytes=b=>bytesParts(b).join(' ');
 export function dur(s){s=Math.max(0,Math.round(s||0));if(s<60)return s+' s';if(s<3600){const m=Math.floor(s/60),r=s%60;return m+' min'+(m<5&&r?' '+r+' s':'')}if(s<86400){const x=Math.floor(s/3600),m=Math.round(s%3600/60);return x+' h'+(m&&x<10?' '+m+' min':'')}const d=Math.floor(s/86400);return d+(d>1?' days':' day')}

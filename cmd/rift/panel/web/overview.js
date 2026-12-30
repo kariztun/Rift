@@ -1,7 +1,8 @@
 // Spatial Overview: floating telemetry rail + interactive 3D vector Earth globe + latency & traffic bento.
-import { h, ico, btn, ib, sum, card, small, part, live, spl, bytes, rate, dur, when, ago, nowS, nowD } from './ui.js';
+import { h, ico, btn, ib, sum, card, small, part, live, spl, bytes, rate, rateText, dur, when, ago, hm, nowS, nowD } from './ui.js';
 import { S, tunnels, tun, statusOf, isUp, cityOf, hereName, latest, reconnecting, portsOf, running, loadTests, testsOf, todayOf, khOf } from './store.js';
 import { mapCard, hostRate, viaOf } from './map.js';
+import { uptimeBuckets } from './charts.js';
 import { unit, spark } from './live.js';
 import { runSpeed, askTest } from './jobs.js';
 import { newTunnel, addServer } from './wizard.js';
@@ -31,39 +32,23 @@ function uptimeHeroCard() {
     return el;
   };
   const chart = Svg('svg', { class: 'hero-chart', viewBox: '0 0 324 136', dir: 'ltr', direction: 'ltr', role: 'img', 'aria-label': t('uptimeTitle') });
-  const defs = Svg('defs');
-  const pat = Svg('pattern', { id: 'ovHatch', width: '6', height: '6', patternTransform: 'rotate(45 0 0)', patternUnits: 'userSpaceOnUse' });
-  pat.append(Svg('line', { x1: '0', y1: '0', x2: '0', y2: '6', stroke: 'rgba(255,255,255,0.28)', 'stroke-width': '1.6' }));
-  defs.append(pat);
-  chart.append(defs);
   [16, 45, 74, 103].forEach(y => chart.append(Svg('line', { x1: '0', y1: y, x2: '286', y2: y, stroke: 'rgba(255,255,255,0.08)', 'stroke-dasharray': '2 4' })));
 
-  // Hatched accent bands highlighting peak monitoring windows
-  [[108, 26], [206, 26]].forEach(([x, w]) => {
-    chart.append(Svg('rect', { x, y: '18', width: w, height: '86', fill: 'rgba(255,255,255,0.06)', stroke: 'rgba(255,255,255,0.18)', 'stroke-width': '1' }));
-    chart.append(Svg('rect', { x, y: '18', width: w, height: '86', fill: 'url(#ovHatch)' }));
-  });
-
-  // Build real stepped uptime polyline from watchdog spans (fallback flat 100% when healthy)
+  // Real 24-hour stepped uptime curve computed from the shared watchdog bucket helper
+  const models = seen.map(w => uptimeBuckets(w, 24));
+  const from = models[0] ? models[0].from : nowS() - 86400;
   const pts = [];
-  const tEnd = nowS();
-  const stepS = 1800;
-  for (let i = 0; i <= 15; i++) {
-    const tAt = tEnd - (15 - i) * stepS;
-    let pct = 100;
-    if (seen.length) {
-      let okN = 0;
-      seen.forEach(w => {
-        const downNow = (w.spans || []).some(([a, b]) => tAt >= a - 600 && tAt <= b + 600);
-        if (!downNow) okN++;
-      });
-      pct = (okN / seen.length) * 100;
-    }
+  for (let i = 0; i < 24; i++) {
+    const obs = models.map(m => m.buckets[i]).filter(b => b && b.state !== 'nodata');
+    if (!obs.length) continue;
+    const pct = sum(obs, b => b.pct) / obs.length;
     const y = 16 + Math.max(0, Math.min(87, ((100 - pct) / 15) * 87));
-    const x = Math.round((i / 15) * 286);
+    const x = Math.round((i / 23) * 286);
     if (pts.length) pts.push([x, pts[pts.length - 1][1]]);
     pts.push([x, y]);
   }
+  if (!pts.length) pts.push([0, 16], [286, 16]);
+  else if (pts.length === 1) pts.push([286, pts[0][1]]);
   const polyStr = pts.map(p => p[0] + ',' + p[1].toFixed(1)).join(' ');
   chart.append(Svg('polyline', { points: polyStr, fill: 'none', stroke: 'rgba(232,235,242,0.78)', 'stroke-width': '1.4', 'stroke-dasharray': '2.5 2.5' }));
   const last = pts[pts.length - 1] || [286, 16];
@@ -74,8 +59,8 @@ function uptimeHeroCard() {
     tx.textContent = lb;
     chart.append(tx);
   });
-  ['06:00', '09:00', '12:00', '15:00', '18:00', '21:00'].forEach((lb, i) => {
-    const tx = Svg('text', { x: 2 + i * 54, y: '126', 'text-anchor': 'start', fill: '#6c7387', 'font-size': '9.5' });
+  [[hm(from), 0, 'start'], [hm(from + 6 * 3600), 72, 'middle'], [hm(from + 12 * 3600), 143, 'middle'], [hm(from + 18 * 3600), 214, 'middle'], [t('nowLabel'), 286, 'end']].forEach(([lb, x, anchor]) => {
+    const tx = Svg('text', { x, y: '126', 'text-anchor': anchor, fill: '#6c7387', 'font-size': '9.5' });
     tx.textContent = lb;
     chart.append(tx);
   });
@@ -233,8 +218,8 @@ function quickTunnelsStrip(T) {
       live(() => {
         const l = S.live[tn.name];
         const ok = l && l.metrics && l.alive;
-        d.textContent = ok ? rate(l.down) + ' MB/s' : '–';
-        u.textContent = ok ? rate(l.up) + ' MB/s' : '–';
+        d.textContent = ok ? rateText(l.down) : '–';
+        u.textContent = ok ? rateText(l.up) : '–';
         rt.textContent = ok && l.rtt ? l.rtt.toFixed(0) + ' ms' : '–';
       });
       return h('div.ov-trow', null,
@@ -278,7 +263,7 @@ export function overviewPage() {
       h('button.tile.kpi-tile', { type: 'button', onclick: () => go('activity') },
         h('div.kpi-meta', null, h('span.kpi-badge.bad', null, '!'), h('span.kpi-label', null, t('degraded'))),
         h('span.kpi-val.num', null, badN))),
-    part('ov-hero', [(S.ov.watchdog || []).map(w => [w.name, w.outages, w.ongoing_since]), langNow()], uptimeHeroCard),
+    part('ov-hero', [(S.ov.watchdog || []).map(w => [w.name, w.seen, w.outages, w.ongoing_since, Math.round((w.uptime_pct || 0) * 10)]), langNow()], uptimeHeroCard),
     h('div.micro-row', null,
       part('ov-sel', [selT.name, statusOf(selT)[0], langNow()], () => selectedTunnelMini(selT)),
       part('ov-quota', [T.map(x => portsOf(x).length), langNow()], quotaGaugeCard)),

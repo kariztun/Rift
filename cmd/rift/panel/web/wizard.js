@@ -2,11 +2,11 @@
 import { h, ico, btn, seg, dlg, fx, pickOne, small, toggle } from './ui.js';
 import { S, api, act, jobStarted, usedPorts, cityOf, hereName, newer, may, hooks } from './store.js';
 import { SOLO } from './jobs.js';
-import { CAR, carLabel, testPick, carrierPick } from './carriers.js';
+import { CAR, GAMING_CARS, carLabel, testPick, carrierPick } from './carriers.js';
 import { t as tr } from './i18n.js';
 
 const CDN = new Set(['wss', 'grpc', 'ws', 'xhttp']);
-const V4 = new Set(['icmp', 'ptcp', 'spray', 'gre', 'ipip', 'sit', '6to4', 'xfrm-ipsec', 'etherip', 'l2tpv3', 'gre-tcp', 'ipip-tcp']);
+const V4 = new Set(['icmp', 'ptcp', 'spray', 'gre', 'reverse-gre', 'ipip', 'ipip+gre', 'sit', '6to4', 'xfrm-ipsec', 'etherip', 'l2tpv3', 'gre-tcp', 'ipip-tcp']);
 
 /* a rift1: token's fields (carrier|peer|key|path|sni|icmp-type|allowed-ports|reverse|auto-plan|pair): only what the dialog
    shows; the key never leaves this function */
@@ -43,8 +43,9 @@ export const addServer = () => act('kharej-add', {
   }],
 });
 
-const TEST_CARDS = [
+const testCards = () => [
   ['normal', 'Normal', 'Default', 'Direct, CDN and reverse carriers', '2-9 min'],
+  ['gaming', tr('gamingPresetTitle'), tr('gamingBadge'), tr('gamingPresetDesc'), '1-2 min'],
   ['all', 'All', 'Full', 'Every carrier, raw and 13 disguises', '3-11 min'],
   ['direct', 'Direct only', '', 'This server dials the exit server', '1-3 min'],
   ['reverse', 'Reverse only', '', 'Exit dials here incl. ICMP & UDP', '1-7 min'],
@@ -65,6 +66,7 @@ export function newTunnel(pre = {}) {
     tok: null,
     ports: [],
     v6: false,
+    gaming: false,
     how: pre.use && pre.use.length ? 'use' : 'test',
     use: pre.use || [],
     preset: 'normal',
@@ -92,19 +94,50 @@ export function newTunnel(pre = {}) {
   const parts = p => { const m = /^(\d+)(?::(\d+))?(\/udp)?$/.exec(p); return { a: m[1], b: m[2] || m[1], u: !!m[3] }; };
   const label = p => { const x = parts(p); return x.a + (x.b !== x.a ? ' → ' + x.b : '') + (x.u ? ' udp' : ''); };
 
+  const isPortBusyLocal = p => { const x = parts(p); return used.has(x.a + (x.u ? '/udp' : '')); };
+  const isPortBusyChecked = p => {
+    if (!Array.isArray(st.checks)) return false;
+    const x = parts(p), pr = x.u ? 'udp' : 'tcp';
+    return st.checks.some(pc => !pc.free && pc.local === +x.a && (pc.proto || 'tcp') === pr);
+  };
+  const syncSubmitState = () => {
+    const hasBusyCheck = Array.isArray(st.checks) && st.checks.some(pc => !pc.free);
+    const hasBusyLocal = st.ports.some(isPortBusyLocal);
+    submitBtn.disabled = !!(st.checking || hasBusyCheck || hasBusyLocal);
+  };
+  const syncChipStates = () => {
+    st.ports.forEach((p, idx) => {
+      const el = chips.children[idx];
+      if (el && el.tagName === 'SPAN') el.classList.toggle('bad', isPortBusyLocal(p) || isPortBusyChecked(p));
+    });
+  };
+
   let checkTimer = 0, checkSeq = 0;
   function renderPortChecks() {
-    if (!st.ports.length) { pCheckBox.replaceChildren(); return; }
+    if (!st.ports.length) { pCheckBox.replaceChildren(); syncChipStates(); syncSubmitState(); return; }
     if (st.checking) {
       pCheckBox.replaceChildren(h('span.nt2-pchip.wait', null, tr('checkingPorts')));
+      syncChipStates();
+      syncSubmitState();
       return;
     }
-    if (!st.checks) { pCheckBox.replaceChildren(); return; }
+    if (!st.checks) {
+      const localBusy = st.ports.filter(isPortBusyLocal);
+      pCheckBox.replaceChildren(...localBusy.map(p => {
+        const x = parts(p);
+        return h('span.nt2-pchip.bad', { title: 'used by another tunnel here' }, `✘ ${x.a}/${x.u ? 'udp' : 'tcp'} · ${tr('portNotAvailable')}`);
+      }));
+      syncChipStates();
+      syncSubmitState();
+      return;
+    }
     pCheckBox.replaceChildren(...st.checks.map(pc => {
       const tag = pc.local > 0 ? `${pc.local}/${pc.proto}` : pc.spec;
-      return h('span.nt2-pchip' + (pc.free ? '.ok' : '.bad'), null,
-        (pc.free ? '✓ ' : '✘ ') + tag + (pc.free ? ' · ' + tr('portAvailable') : ' · ' + pc.reason));
+      return h('span.nt2-pchip' + (pc.free ? '.ok' : '.bad'), { title: pc.reason || '' },
+        (pc.free ? '✓ ' : '✘ ') + tag + ' · ' + (pc.free ? tr('portAvailable') : tr('portNotAvailable')));
     }));
+    syncChipStates();
+    syncSubmitState();
   }
 
   function schedulePortCheck() {
@@ -129,11 +162,12 @@ export function newTunnel(pre = {}) {
   }
 
   function drawPorts() {
-    chips.replaceChildren(...st.ports.map(p => h('span', null, label(p),
+    chips.replaceChildren(...st.ports.map(p => h('span' + (isPortBusyLocal(p) || isPortBusyChecked(p) ? '.bad' : ''), null, label(p),
       h('button', { type: 'button', 'aria-label': 'Remove ' + label(p), onclick: () => {
         st.ports = st.ports.filter(x => x !== p); drawPorts(); schedulePortCheck(); inp.focus();
       } }, ico('x')))), inp);
     inp.placeholder = st.ports.length ? 'another port' : '443, 8443:443, 51820/udp';
+    syncSubmitState();
   }
 
   function add(raw) {
@@ -149,7 +183,6 @@ export function newTunnel(pre = {}) {
           if (!m || [m[1], m[2]].some(p => p != null && (+p < 1 || +p > 65535))) return bad.push(tk + ' is not a port');
           const k = m[1] + (m[3] || '');
           if (st.ports.some(p => { const q = parts(p); return q.a + (q.u ? '/udp' : '') === k; })) return bad.push(k + ' is already in the list');
-          if (used.has(k)) return bad.push('Port ' + k + ' is already used by another tunnel here');
           st.ports.push(m[1] + (m[2] && m[2] !== m[1] ? ':' + m[2] : '') + (m[3] || ''));
           added = true;
         });
@@ -255,15 +288,23 @@ export function newTunnel(pre = {}) {
         });
         drawPorts(); schedulePortCheck();
       }
-      paintConn(); updateSubmitLabel();
+      paintConn();
+  syncSubmitState(); updateSubmitLabel();
     };
     ta.addEventListener('input', read);
     info.textContent = tr('manualTokenHint');
     tokWrap.replaceChildren(h('div.nt2-tokbox', null, ta, info));
   }
 
+  const gamingBox = h('div');
+  function paintGaming() {
+    gamingBox.replaceChildren(h('div.set.sm', null,
+      h('div', null, h('b', null, tr('gamingModeToggle')), h('p', null, tr('gamingModeDesc'))),
+      toggle(tr('gamingModeToggle'), st.gaming, v => { st.gaming = v; })));
+  }
+
   function paintAutoCards(ext, allowRev) {
-    const cards = TEST_CARDS.filter(([k]) => (ext || k !== 'all') && (allowRev || k !== 'reverse'));
+    const cards = testCards().filter(([k]) => (ext || k !== 'all') && (allowRev || k !== 'reverse'));
     if (!cards.some(([k]) => k === st.preset)) st.preset = 'normal';
     const customHolder = h('div.nt2-custom');
     const paintCustom = () => {
@@ -284,12 +325,14 @@ export function newTunnel(pre = {}) {
           type: 'button', role: 'radio', 'aria-checked': on, 'aria-pressed': on,
           onclick: () => {
             st.preset = k;
+            if (k === 'gaming') { st.gaming = true; paintGaming(); }
             [...grid.children].forEach((el, idx) => {
               const active = cards[idx][0] === k;
               el.setAttribute('aria-checked', active);
               el.setAttribute('aria-pressed', active);
             });
             paintCustom();
+            paintSix();
           },
         },
         h('div.nt2-card-hd', null,
@@ -349,10 +392,11 @@ export function newTunnel(pre = {}) {
         rev: st.rev, car: st.car, here: hereName(), far: city(st.via) || 'exit',
         on: (r, q) => {
           st.rev = r; st.car = q;
-          const w = q === 'vision' ? 'cover' : (!r && CDN.has(q) ? 'cdn' : '');
+          if (GAMING_CARS.has(q) && !st.gaming) { st.gaming = true; paintGaming(); }
+          const w = q === 'vision' ? 'cover' : q === 'ipip+gre' ? 'rep' : (!r && CDN.has(q) ? 'cdn' : '');
           if (extraBox.dataset.mode !== w) {
             extraBox.dataset.mode = w;
-            extraBox.replaceChildren(...(w === 'cover' ? [coverBox()] : w === 'cdn' ? [domBox()] : []));
+            extraBox.replaceChildren(...(w === 'cover' ? [coverBox()] : w === 'cdn' ? [domBox()] : w === 'rep' ? [h('p.hint', null, tr('gamingReplicateNote'))] : []));
           }
           paintSix();
         },
@@ -360,24 +404,35 @@ export function newTunnel(pre = {}) {
       body = h('div.nt2-sec', null, cp, extraBox);
     }
 
+    paintGaming();
     connBox.replaceChildren(
       h('div.nt2-conn-hd', null, h('span.fl', null, tr('transportTestTitle')), tabs),
       body,
+      gamingBox,
       sixBox);
     paintSix();
   }
 
   function paintSix() {
     const via = vias.find(k => k.host === st.via);
-    const ok = st.where === 'both' && S.ov.host.ip6 && via && via.res && via.res.ip6 && !(st.how === 'pick' && V4.has(st.car));
+    const hasV6 = st.where === 'both' && S.ov.host.ip6 && via && via.res && via.res.ip6;
+    const gamingTest = st.how === 'test' && st.preset === 'gaming';
+    const ok = hasV6 && !(st.how === 'pick' && V4.has(st.car)) && !gamingTest;
     if (!ok) st.v6 = false;
-    sixBox.replaceChildren(...(ok ? [h('div.set.sm', null,
-      h('div', null, h('b', null, 'IPv6 between the servers'), h('p', null, 'Both servers have IPv6. Falls back to IPv4 if needed.')),
-      toggle('IPv6 between the servers', st.v6, v => { st.v6 = v; }))] : []));
+    if (ok) {
+      sixBox.replaceChildren(h('div.set.sm', null,
+        h('div', null, h('b', null, 'IPv6 between the servers'), h('p', null, 'Both servers have IPv6. Falls back to IPv4 if needed.')),
+        toggle('IPv6 between the servers', st.v6, v => { st.v6 = v; })));
+    } else if (hasV6 && gamingTest) {
+      sixBox.replaceChildren(h('p.hint', null, tr('gamingIPv4OnlyHint')));
+    } else {
+      sixBox.replaceChildren();
+    }
   }
 
   async function create() {
     commit();
+    if (submitBtn.disabled) return;
     err.textContent = '';
     if (st.where === 'none') {
       err.textContent = tr('pairFirstDesc');
@@ -441,8 +496,8 @@ export function newTunnel(pre = {}) {
       err.textContent = 'Could not verify ports (no answer from server)';
       return;
     } finally {
-      submitBtn.disabled = false;
       submitBtn.lastChild.textContent = prevLbl;
+      syncSubmitState();
     }
 
     let r;
@@ -460,6 +515,7 @@ export function newTunnel(pre = {}) {
           name: st.name,
           domain: wd ? st.domain : '',
           ipv6: st.v6,
+          gaming: st.gaming,
         },
       });
     } catch (e) {
@@ -501,6 +557,7 @@ export function newTunnel(pre = {}) {
   paintTokBox();
   drawPorts();
   paintConn();
+  syncSubmitState();
   d.addEventListener('close', () => clearTimeout(checkTimer));
   setTimeout(() => d.open && inp.focus(), 60);
 }

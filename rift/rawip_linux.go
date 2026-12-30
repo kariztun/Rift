@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
@@ -24,6 +25,7 @@ type RawIPIO struct {
 	c        *net.IPConn
 	gre      bool
 	server   bool
+	reverse  bool
 	key      uint32    // GRE key
 	in       [2]uint32 // inner IPv4 addresses: [0] the client's, [1] the server's
 	sport    [2]uint16 // inner UDP source port per side
@@ -50,8 +52,12 @@ func (r *RawIPIO) Profile() Profile { return rawIPProfile(r.gre) }
 var rawIPBufs = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &b }}
 
 // rawIPIdent derives the GRE key, the inner addresses (100.64.0.0/10, the shared address space) and ports.
-func rawIPIdent(key []byte) (gk uint32, in [2]uint32, sport [2]uint16) {
-	h := sha256.Sum256(append([]byte("github.com/kariztun/rift/rawip:"), key...))
+func rawIPIdent(key []byte, reverse bool) (gk uint32, in [2]uint32, sport [2]uint16) {
+	prefix := "github.com/kariztun/rift/rawip:"
+	if reverse {
+		prefix = "github.com/kariztun/rift/rawip-rev:"
+	}
+	h := sha256.Sum256(append([]byte(prefix), key...))
 	gk = binary.BigEndian.Uint32(h[0:])
 	base := uint32(100)<<24 | uint32(64)<<16
 	in[0] = base | binary.BigEndian.Uint32(h[4:])&0x3fffff
@@ -67,6 +73,15 @@ func rawIPIdent(key []byte) (gk uint32, in [2]uint32, sport [2]uint16) {
 // NewRawIPIO opens the gre (gre=true) or ipip carrier. peerIP is the fixed peer of a client; a server answers
 // whatever address a session authenticates from.
 func NewRawIPIO(gre, server bool, peerIP, srcIP string, key []byte) (*RawIPIO, error) {
+	return NewRawIPIOReverse(gre, server, false, peerIP, srcIP, key)
+}
+
+// NewRawIPIOReverse opens the gre (gre=true) or ipip carrier, optionally in reverse mode (GRE only) where the
+// server initiates knocks toward peerIP to open stateful cloud firewalls (such as AWS) for the client's replies.
+func NewRawIPIOReverse(gre, server, reverse bool, peerIP, srcIP string, key []byte) (*RawIPIO, error) {
+	if reverse && !gre {
+		return nil, errors.New("rift: reverse rawip is supported on gre only")
+	}
 	proto := "ip4:4"
 	if gre {
 		proto = "ip4:47"
@@ -80,7 +95,7 @@ func NewRawIPIO(gre, server bool, peerIP, srcIP string, key []byte) (*RawIPIO, e
 		bindIP = ip.To4()
 	}
 	var dstIP net.IP
-	if !server {
+	if !server || (reverse && peerIP != "") {
 		ip := net.ParseIP(peerIP)
 		if ip == nil || ip.To4() == nil {
 			return nil, errors.New("rift: rawip requires an IPv4 peer ip")
@@ -91,12 +106,12 @@ func NewRawIPIO(gre, server bool, peerIP, srcIP string, key []byte) (*RawIPIO, e
 	if err != nil {
 		return nil, err
 	}
-	r := &RawIPIO{c: c, gre: gre, server: server, rbuf: make([]byte, 2048), hdrBytes: 28}
+	r := &RawIPIO{c: c, gre: gre, server: server, reverse: reverse, rbuf: make([]byte, 2048), hdrBytes: 28}
 	if gre {
 		r.hdrBytes = 36
 	}
-	r.key, r.in, r.sport = rawIPIdent(key)
-	if !server {
+	r.key, r.in, r.sport = rawIPIdent(key, reverse)
+	if dstIP != nil {
 		r.dst = &net.IPAddr{IP: dstIP}
 	}
 	c.SetReadBuffer(8 << 20)
@@ -109,6 +124,27 @@ func NewRawIPIO(gre, server bool, peerIP, srcIP string, key []byte) (*RawIPIO, e
 		r.rx, r.tx = newMmsgRx(c, true, nil), newMmsgTx(c, true)
 	}
 	return r, nil
+}
+
+// Knock sends empty GRE frames from a reverse server toward its client peer so stateful firewalls open return flows.
+func (r *RawIPIO) Knock(interval time.Duration) {
+	if r.dst == nil || !r.server || !r.reverse {
+		return
+	}
+	go func() {
+		for k := 0; k < 3; k++ {
+			if err := r.SendTo(nil, 0, r.dst); errors.Is(err, net.ErrClosed) {
+				return
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		for {
+			time.Sleep(interval)
+			if err := r.SendTo(nil, 0, r.dst); errors.Is(err, net.ErrClosed) {
+				return
+			}
+		}
+	}()
 }
 
 func (r *RawIPIO) me() int {

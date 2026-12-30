@@ -893,10 +893,10 @@ func (o *fileScepterOps) checkCarrierCombo(carrier string, reverse bool) (int, m
 	if reverse {
 		for _, base := range bases {
 			rb, _ := revLeg(base)
-			if rb != "icmp" && rb != "udp" && !poolCarriers[rb] {
+			if rb != "icmp" && rb != "udp" && rb != "gre" && !poolCarriers[rb] {
 				return rift.CodeBadRequest, map[string]any{
 					"carrier": carrier,
-					"why":     rb + " does not support reverse mode (use icmp, udp, tcp, tls, ws, wss, h2, h2c or grpc)",
+					"why":     rb + " does not support reverse mode (use icmp, udp, gre, tcp, tls, ws, wss, h2, h2c or grpc)",
 				}
 			}
 		}
@@ -1580,7 +1580,7 @@ func isHotReloadOnlyPatch(patch rift.ScepterPatch, linkVerify bool) bool {
 
 func isScepterHelperKey(k string) bool {
 	switch k {
-	case "max-mbps", "fec", "fec-on-loss", "fec-off-loss", "win-max", "loss-ceiling",
+	case "max-mbps", "fec", "fec-on-loss", "fec-off-loss", "win-max", "loss-ceiling", "gaming",
 		"shape-data", "noise", "noise-bps", "noise-window", "kernel-forward":
 		return true
 	}

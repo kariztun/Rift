@@ -12,7 +12,7 @@ func TestPlanShapedInDirect(t *testing.T) {
 	if d != "tcp:1,fou-gre:3,sit" || r != "tcp:2" {
 		t.Fatalf("split: d=%q r=%q", d, r)
 	}
-	if _, apR := autoPlanLists("d=tcp:1;r=tcp:2,geneve:5"); len(apR) != 2 || apR[1] != "tcp" {
+	if _, apR := autoPlanLists("d=tcp:1;r=tcp:2,geneve:5"); len(apR) != 3 || apR[0] != "icmp" || apR[1] != "gre" || apR[2] != "tcp" {
 		t.Fatalf("apR %v", apR)
 	}
 }

@@ -1,8 +1,10 @@
 package mgr
 
 import (
+	"bytes"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -179,5 +181,82 @@ func TestColorTierFromEnv(t *testing.T) {
 	t.Setenv("RIFT_COLORS", "16") // not one of the tiers: falls through to detection
 	if got := colorTierFromEnv(); got != 24 {
 		t.Errorf("RIFT_COLORS=16 must fall through to COLORTERM = %d, want 24", got)
+	}
+}
+
+func TestFrameSyncAndDedup(t *testing.T) {
+	oldTTY := IsTTY
+	IsTTY = true
+	resetFrame()
+	t.Cleanup(func() {
+		IsTTY = oldTTY
+		resetFrame()
+	})
+
+	var buf bytes.Buffer
+	buf.WriteString("line1\nline2\n")
+	out1 := capture(t, func() { Frame(&buf) })
+	if !strings.HasPrefix(out1, "\x1b[?2026h\x1b[?25l\x1b[H") || !strings.HasSuffix(out1, "\x1b[J\x1b[?2026l") {
+		t.Fatalf("Frame missing synchronized output / hidden cursor wrapper: %q", out1)
+	}
+	if !strings.Contains(out1, "line1\x1b[K\nline2\x1b[K\n") {
+		t.Fatalf("Frame missing erase-to-EOL: %q", out1)
+	}
+	if strings.Contains(out1, "\x1b[2J") {
+		t.Fatalf("Frame must not emit scrollback-pushing 2J: %q", out1)
+	}
+
+	// Identical second frame writes zero bytes.
+	out2 := capture(t, func() { Frame(&buf) })
+	if out2 != "" {
+		t.Fatalf("identical Frame wrote %q, want empty", out2)
+	}
+
+	// ClearScreen uses in-place H+J (no 2J) and resets the cache.
+	clr := capture(t, func() { ClearScreen() })
+	if clr != "\x1b[H\x1b[J" {
+		t.Fatalf("ClearScreen = %q, want \\x1b[H\\x1b[J", clr)
+	}
+	out3 := capture(t, func() { Frame(&buf) })
+	if out3 != out1 {
+		t.Fatalf("Frame after ClearScreen did not redraw: %q", out3)
+	}
+}
+
+func TestTunnelsScreenNoClearOnTickOrMove(t *testing.T) {
+	dir := homeTestHost(t)
+	t.Setenv("COLUMNS", "120")
+	if err := os.WriteFile(filepath.Join(dir, "alpha.yml"), []byte("role: server\ncarrier: auto\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tok := MakeToken("auto", "198.51.100.1", "testkey12345", "/api/1", "", "", "", "", "d=tcp:12345")
+	if err := os.WriteFile(filepath.Join(dir, "alpha.token"), []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "alpha.trimmed"), []byte("gue-ipip\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTTY := IsTTY
+	IsTTY = true
+	resetFrame()
+	t.Cleanup(func() {
+		IsTTY = oldTTY
+		resetFrame()
+	})
+	oldActive := p1IsActive
+	p1IsActive = func(string) bool { return false }
+	t.Cleanup(func() { p1IsActive = oldActive })
+
+	restore := feed("\x1b[B\x1b") // move, then esc
+	defer restore()
+	out := capture(t, func() { tunnelsScreen() })
+	if strings.Contains(out, "\x1b[2J") {
+		t.Fatalf("tunnelsScreen emitted \\x1b[2J: %q", out)
+	}
+	if got := strings.Count(out, "\x1b[H\x1b[J\x1b[?2026h"); got != 1 {
+		t.Fatalf("expected exactly 1 entry ClearScreen before first Frame, got %d in %q", got, out)
+	}
+	if !strings.Contains(out, "gue-ipip") {
+		t.Errorf("expected trimmed carrier label gue-ipip in tunnelsScreen:\n%s", out)
 	}
 }

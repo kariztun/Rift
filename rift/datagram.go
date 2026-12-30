@@ -24,6 +24,9 @@ import (
 const (
 	dgramQueueMax   = 512     // datagrams waiting to be sent
 	dgramQueueBytes = 1 << 20 // and their total size
+	// Short drop-oldest cap for Gaming mode: fresher real-time frames beat stale buffered ones.
+	dgramGamingQueueMax   = 48
+	dgramGamingQueueBytes = 128 << 10
 	// Received datagrams waiting for the consumer. 256 slots absorbs a full WireGuard/QUIC burst (~360 KB at 1.4 KB
 	// MTU) without silent DgramDropRx drops while staying bounded under a malicious 64 KB-fragment peer (4.6.4).
 	dgramRxCap   = 256
@@ -75,8 +78,17 @@ func (s *Session) SendDatagram(flow uint64, port int, p []byte) bool {
 		return false
 	}
 	mtu := s.dgramMTU()
+	qMax, qBytes := dgramQueueMax, dgramQueueBytes
+	if s.cfg.Gaming {
+		qMax, qBytes = dgramGamingQueueMax, dgramGamingQueueBytes
+	}
 	if len(f) <= mtu {
-		if len(s.dq)+1 > dgramQueueMax || s.dqBytes+len(f) > dgramQueueBytes {
+		if s.cfg.Gaming {
+			for len(s.dq) > 0 && (len(s.dq)+1 > qMax || s.dqBytes+len(f) > qBytes) {
+				s.evictOldestDgram()
+			}
+		}
+		if len(s.dq)+1 > qMax || s.dqBytes+len(f) > qBytes {
 			s.stats.DgramDropQueue++
 			s.mu.Unlock()
 			putPkt(f)
@@ -97,7 +109,13 @@ func (s *Session) SendDatagram(flow uint64, port int, p []byte) bool {
 		s.mu.Unlock()
 		return false
 	}
-	if len(s.dq)+cnt > dgramQueueMax {
+	if s.cfg.Gaming {
+		if cnt > qMax {
+			s.stats.DgramDropQueue++
+			s.mu.Unlock()
+			return false
+		}
+	} else if len(s.dq)+cnt > qMax {
 		s.stats.DgramDropQueue++
 		s.mu.Unlock()
 		return false
@@ -121,7 +139,19 @@ func (s *Session) SendDatagram(flow uint64, port int, p []byte) bool {
 		frames = append(frames, g)
 		n += len(g)
 	}
-	if s.dqBytes+n > dgramQueueBytes {
+	if s.cfg.Gaming {
+		if n > qBytes {
+			s.stats.DgramDropQueue++
+			s.mu.Unlock()
+			for _, g := range frames {
+				putPkt(g)
+			}
+			return false
+		}
+		for len(s.dq) > 0 && (len(s.dq)+cnt > qMax || s.dqBytes+n > qBytes) {
+			s.evictOldestDgram()
+		}
+	} else if s.dqBytes+n > qBytes {
 		s.stats.DgramDropQueue++
 		s.mu.Unlock()
 		for _, g := range frames {
@@ -138,6 +168,27 @@ func (s *Session) SendDatagram(flow uint64, port int, p []byte) bool {
 	s.mu.Unlock()
 	s.kick()
 	return true
+}
+
+// evictOldestDgram drops the oldest queued datagram (and any leading fragment siblings) under s.mu.
+func (s *Session) evictOldestDgram() {
+	if len(s.dq) == 0 {
+		return
+	}
+	drop := 1
+	isFrag := len(s.dq[0]) > 0 && s.dq[0][0] == frDgramFrag
+	for isFrag && drop < len(s.dq) && len(s.dq[drop]) > 0 && s.dq[drop][0] == frDgramFrag {
+		drop++
+	}
+	for i := 0; i < drop; i++ {
+		s.dqBytes -= len(s.dq[i])
+		putPkt(s.dq[i])
+		s.dq[i] = nil
+		s.stats.DgramDropQueue++
+	}
+	n := copy(s.dq, s.dq[drop:])
+	clear(s.dq[n:])
+	s.dq = s.dq[:n]
 }
 
 // dropDgrams returns all queued datagram frame buffers to the packet pool (called under s.mu on Close/resetAll).
@@ -210,7 +261,7 @@ func (s *Session) takeDgrams(dst []byte, room, pathMTU int, shared bool) []byte 
 		if isFrag {
 			break // a piece is always the last frame: an older peer stops parsing at it
 		}
-		if shared {
+		if shared && !s.cfg.Gaming {
 			limit = room / 2
 		}
 	}

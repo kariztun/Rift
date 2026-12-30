@@ -1636,6 +1636,9 @@ func scepterKeyRows(car string, rev bool) []scepterKeyRow {
 		{"L", "loss-ceiling", "Loss ceiling", "also cuts the rate on loss spikes (default: delay only)", func(string) (scepterKeyPatch, bool) {
 			return scepterKeyAskOnOff("loss-ceiling", "Loss ceiling", "")
 		}},
+		{"G", "gaming", "Gaming mode", "low-latency anti-desync UDP profile (drop-oldest queue, no jitter, 0.3% FEC)", func(string) (scepterKeyPatch, bool) {
+			return scepterKeyAskOnOff("gaming", "Gaming mode", "")
+		}},
 		{"f", "fec", "FEC", "adaptive XOR parity (off, auto)", func(string) (scepterKeyPatch, bool) {
 			return scepterKeyAskSet("fec", "FEC: off or auto", vFec)
 		}},

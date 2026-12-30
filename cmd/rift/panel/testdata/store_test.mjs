@@ -40,4 +40,56 @@ assert.ok(Math.abs(ui.nowS() - Date.now() / 1000) < 2, 'a slow answer moved the 
 const { rgb } = await import('./matrix.js');
 assert.equal(rgb('var(--fg)'), '23,23,26');
 assert.equal(rgb('var(--card)'), '255,255,255');
+
+/* bonding rules: never pair duplicate base carriers on the same side (e.g. udp + udp hop or wss + wss via CDN) */
+const { canBond } = await import('./carriers.js');
+assert.equal(canBond(['udp', 'udp hop'], true), false);
+assert.equal(canBond(['wss', 'wss · chrome+ech · 3 edges'], true), false);
+assert.equal(canBond(['ipip', 'gre'], true), true);
+assert.equal(canBond(['ipip', 'udp hop'], true), true);
+assert.equal(canBond(['vision', 'vision reverse'], true), true);
+assert.equal(canBond(['vision', 'vision reverse'], false), false);
+assert.equal(canBond(['gre reverse', 'icmp reverse'], true), true);
+assert.equal(canBond(['udp', 'gre reverse'], true), false);
+
+/* unified 48-bucket uptime model: never invent green bars before seen, classify brief drops as warn, and cap overlapping spans */
+const { uptimeBuckets } = await import('./charts.js');
+const TO = 1_800_000_000, FROM = TO - 86400;
+const m1 = uptimeBuckets({
+  from: FROM,
+  seen: TO - 9900, // 2h 45m = 5.5 buckets -> first 42 buckets (0..41) end before seen
+  spans: [
+    [TO - 9800, TO - 9796], // 4s in bucket 42
+    [TO - 9700, TO - 9695], // 5s in bucket 42
+    [TO - 6000, TO - 5993], // 7s in bucket 44
+  ],
+}, 48);
+assert.equal(m1.buckets.length, 48);
+assert.ok(m1.buckets.slice(0, 42).every(b => b.state === 'nodata'), 'first 42 buckets must be nodata before seen');
+assert.equal(m1.buckets[42].state, 'warn', 'brief 9s total drop must be warn, not down');
+assert.equal(m1.buckets[42].lost, 9);
+assert.equal(m1.buckets[42].spans.length, 2);
+assert.equal(m1.buckets[43].state, 'up');
+assert.equal(m1.buckets[43].pct, 100);
+assert.equal(m1.buckets[44].state, 'warn');
+assert.equal(m1.buckets[44].lost, 7);
+assert.equal(m1.buckets[47].state, 'up');
+
+const m2 = uptimeBuckets({ from: FROM, seen: FROM, spans: [[FROM + 100, FROM + 450]] }, 48);
+assert.equal(m2.buckets[0].state, 'down', '350s outage must be down');
+assert.equal(m2.buckets[0].lost, 350);
+
+const m3 = uptimeBuckets({ from: FROM, seen: FROM, ongoing_since: TO - 30, spans: [[TO - 30, TO]] }, 48);
+assert.equal(m3.buckets[47].state, 'down', 'ongoing outage must be down');
+assert.equal(m3.buckets[47].ongoing, true);
+
+const m4 = uptimeBuckets({ from: FROM, seen: FROM, spans: [[FROM, FROM + 1500], [FROM + 200, FROM + 1800], [FROM + 100, FROM + 2000]] }, 48);
+assert.equal(m4.buckets[0].lost, 1800, 'overlapping spans must never exceed bucket span');
+assert.equal(m4.buckets[0].pct, 0);
+
+/* human-readable small rate formatting so low upload traffic never rounds to 0.00 MB/s */
+assert.equal(ui.rateText(0), '0.00 MB/s');
+assert.equal(ui.rateText(4096), '4.0 KB/s');
+assert.equal(ui.rateText(51200), '0.05 MB/s');
+assert.equal(ui.rateText(15 * 1048576), '15.0 MB/s');
 process.exit(0);

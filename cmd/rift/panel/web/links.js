@@ -1,5 +1,5 @@
 // Tunnels: Split Command Deck, single-tunnel detail & settings views, and every action on a tunnel or its ports.
-import {h,sv,$$,ico,btn,ib,spin,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,pillOf,rate,mb,bytes,dur,when,ago,toast,modal,nowS} from './ui.js';
+import {h,sv,$$,ico,btn,ib,spin,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,pillOf,rate,rateText,mb,bytes,dur,when,ago,toast,modal,nowS} from './ui.js';
 import {S,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs,seed} from './store.js';
 import {liveCard,ribbonOf,unit,bootView,wdOf,points} from './live.js';
 import {runSpeed,runTune,askTest,tool,jobsCard,jobList,tokenBox,useCarrier,lastResults} from './jobs.js';
@@ -205,7 +205,7 @@ const matchFilter=(t,mode)=>{
   if(mode==='stopped')return !t.active;
   return true;
 };
-const wkey=n=>{const w=wdOf(n)||{};return[w.outages,w.ongoing_since,Math.round((w.uptime_pct||0)*10)]};
+const wkey=n=>{const w=wdOf(n)||{};return[w.seen,w.outages,w.ongoing_since,Math.round((w.uptime_pct||0)*10)]};
 const tkey=t=>[statusOf(t),blockedOf(t.name),t.active,t.carrier,t.reverse,t.peer,t.ports,t.paired,t.uptime?1:0,placeOf(t),hereName(),wkey(t.name),portsOf(t).filter(p=>p.u&&p.u.quota_limit).map(p=>[p.here,Math.round(p.u.quota_used/p.u.quota_limit*50),p.u.exceeded])];
 
 function liveDeckSvg(n,col){
@@ -239,8 +239,8 @@ function liveDeckSvg(n,col){
     return[line,area,peak,pts[pts.length-1][1]];
   };
   const draw=()=>{
-    const dArr=points([n],'d',300,5,mb);
-    const uArr=points([n],'u',300,5,mb);
+    const dArr=points([n],'d',300,1,mb);
+    const uArr=points([n],'u',300,1,mb);
     const dVals=dArr.map(q=>q[1]),uVals=uArr.map(q=>q[1]);
     const peak=Math.max(1,...dVals,...uVals)*1.14;
     const toPts=vals=>vals.map((v,i)=>[PL+(vals.length>1?i/(vals.length-1):0)*iw,PT+ih-(Math.max(0,v)/peak)*ih]);
@@ -273,25 +273,19 @@ function liveDeckSvg(n,col){
     svg);
 }
 
-function uptimeBarDeck(t){
-  const w=wdOf(t.name);
+function uptimeSummary(w){
   const pct=w&&w.seen?Math.floor(w.uptime_pct*100)/100:null;
   const out=w?w.outages||0:0;
-  const bars=Array.from({length:48},(_,i)=>{
-    if(!t.active)return h('i.off');
-    if(w&&w.ongoing_since&&i>=44)return h('i.down');
-    if(out>0&&i===Math.max(4,47-(out*5)%36))return h('i.down');
-    if(blockedOf(t.name)&&i>=45)return h('i.warn');
-    if(out>1&&i===Math.max(8,28-(out*3)%16))return h('i.warn');
-    return h('i');
-  });
   const sub=w?w.ongoing_since?tr('downFor',{d:dur(nowS()-w.ongoing_since)}):out===0?tr('noOutages'):out===1?tr('outageOne'):tr('outagesCount',{n:out}):'–';
+  const color=w&&w.ongoing_since?'var(--redT)':pct==null?'var(--fg-2)':pct>=99?'var(--greenT)':pct>=95?'var(--orangeT)':'var(--redT)';
+  return h('span.mono',{css:{color}},(pct!=null?pct.toFixed(1)+'% · ':'')+sub);
+}
+
+function uptimeBarDeck(t){
+  const w=wdOf(t.name);
   return h('div.td-uptime-wrap',null,
-    h('div.td-up-hd',null,
-      h('span',null,tr('uptime24h')),
-      h('span.mono',{css:{color:pct==null?'var(--fg-2)':pct>=99?'var(--greenT)':pct>=95?'var(--orangeT)':'var(--redT)'}},(pct!=null?pct.toFixed(1)+'% · ':'')+sub)),
-    h('div.td-up-bars',{'aria-hidden':'true'},bars),
-    h('div.td-up-ax.mono',null,h('span',null,'-24h'),h('span',null,'-12h'),h('span',null,tr('nowLabel'))));
+    h('div.td-up-hd',null,h('span',null,tr('uptime24h')),uptimeSummary(w)),
+    ribbonOf(t.name,{deck:true,compactAxis:true}));
 }
 
 function inspectorPorts(t){
@@ -380,10 +374,10 @@ function deckInspector(t){
   live(()=>{
     const l=S.live[n]||{};
     thr.replaceChildren(mb((l.down||0)+(l.up||0)).toFixed(1),h('span',null,'MB/s'));
-    thrSub.textContent=`↓ ${rate(l.down)} · ↑ ${rate(l.up)} MB/s`;
+    thrSub.textContent=`↓ ${rateText(l.down)} · ↑ ${rateText(l.up)}`;
     lat.replaceChildren(...[ok&&l.rtt?l.rtt.toFixed(0):'–',ok&&l.rtt?h('span',null,'ms'):null].filter(Boolean));
     latSub.textContent=ok?`${tr('lossLabel')}: ${(l.loss||0).toFixed(1)}%`:statusOf(t)[1];
-    con.textContent=ok?String(l.conns||0):'–';
+    con.textContent=ok?String(l.conns||l.streams||0):'–';
     conSub.replaceChildren(...(todayOf(n)?[tr('todayLabel')+': ',h('bdi.mono',null,bytes(todayOf(n)))]:[h('bdi.mono',null,String((t.ports||[]).length)),' '+tr('portsLabel')]));
   });
   return h('section.glass.tdeck-insp',{'data-tun':n},
@@ -512,7 +506,7 @@ function tunnelPage(t,tab){
       p('three',[isUp(t),t.carrier,placeOf(t)],()=>h('div.c12.t4',null,iran(t)&&three(t),tool({icon:'pulse',t:n,kind:'diagnose',label:tr('whySlow'),sub:tr('checksBothEnds'),desc:tr('toolWhySlowDesc'),run:()=>diagnose(t)}),!iran(t)&&[tool({icon:'gauge',label:tr('toolLimitPortTitle'),sub:tr('toolLimitPortDesc'),desc:tr('toolLimitPortDesc'),run:()=>limitPort(t)}),tool({icon:'key',label:tr('toolShowTokenTitle'),sub:tr('toolShowTokenDesc'),desc:tr('toolShowTokenDesc'),run:()=>showToken(t)})])),
       multi&&p('bond',[t.carrier,t.reverse,t.peer,isUp(t),t.paired,placeOf(t)],()=>bondFlowCard(t)),
       h('div.c8.stack',null,p('live',1,()=>h('section.card',null,liveCard([n],''))),p('ports',[t.ports,bl],()=>h('section.card',{id:'ports'},portsTable(t))),p('log',1,()=>logCard(n))),
-      h('div.c4.stack',null,!multi&&p('link',[t.carrier,t.reverse,t.peer,isUp(t),t.paired,placeOf(t)],()=>linkCard(t)),p('up',[wkey(n),slow,t.active],()=>{const w=wdOf(n);return card('',[tr('uptimeStripTitle'),small(tr('last24h'))],h('span.mut',null,w?w.ongoing_since?tr('downFor',{d:dur(nowS()-w.ongoing_since)}):w.outages?tr('outagesCount',{n:w.outages}):tr('noOutages'):''),ribbonOf(n,{big:true}))}),p('jobs',1,()=>jobsCard('',n))),
+      h('div.c4.stack',null,!multi&&p('link',[t.carrier,t.reverse,t.peer,isUp(t),t.paired,placeOf(t)],()=>linkCard(t)),p('up',[wkey(n),slow,t.active],()=>{const w=wdOf(n);return card('',[tr('uptimeStripTitle'),small(tr('last24h'))],uptimeSummary(w),ribbonOf(n,{big:true}))}),p('jobs',1,()=>jobsCard('',n))),
       p('tools',[K],()=>card('c12',tr('openFullTools'),null,tiles(t)))),
     p('boot',1,()=>bootView(n))];
 }

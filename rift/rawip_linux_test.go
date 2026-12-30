@@ -16,7 +16,7 @@ func TestRawIPFrame(t *testing.T) {
 		if gre {
 			r.hdrBytes = 36
 		}
-		r.key, r.in, r.sport = rawIPIdent([]byte("k"))
+		r.key, r.in, r.sport = rawIPIdent([]byte("k"), false)
 		p := []byte("sealed datagram")
 		b := r.frame(nil, p)
 		ih := 0

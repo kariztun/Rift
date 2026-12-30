@@ -60,6 +60,10 @@ func serveSpeedTest(st *rift.Stream) {
 		serveUpdateRelay(st)
 		return
 	}
+	if op[0] == gamingProbeOp {
+		serveGamingProbe(st)
+		return
+	}
 	var sz [8]byte
 	if _, err := io.ReadFull(st, sz[:]); err != nil {
 		st.Reset()
@@ -275,5 +279,294 @@ func speedTestHandler(tun *tunnel) http.HandlerFunc {
 		mb = min(mb, speedTestMaxMB*streams) // the server's cap is per stream, and mb is split between the streams
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(runSpeedTest(tun, dir, uint64(mb)<<20, streams, r.Context().Done()))
+	}
+}
+
+const gamingProbeOp = 'G'
+
+type gamingProbeResult struct {
+	OK          bool    `json:"ok"`
+	Unsupported bool    `json:"unsupported,omitempty"`
+	Sent        int     `json:"sent"`
+	Recv        int     `json:"recv"`
+	AvgMS       float64 `json:"avg_ms"`
+	MinMS       float64 `json:"min_ms"`
+	MaxMS       float64 `json:"max_ms"`
+	JitterMS    float64 `json:"jitter_ms"`
+	LossPct     float64 `json:"loss_pct"`
+	Error       string  `json:"error,omitempty"`
+}
+
+func serveGamingProbe(st *rift.Stream) {
+	timer := time.AfterFunc(60*time.Second, st.Reset)
+	defer timer.Stop()
+	var buf [8]byte
+	for {
+		if _, err := io.ReadFull(st, buf[:]); err != nil {
+			return
+		}
+		if _, err := st.Write(buf[:]); err != nil {
+			return
+		}
+	}
+}
+
+func runGamingProbe(tun *tunnel, count int, interval time.Duration, done <-chan struct{}) gamingProbeResult {
+	list := tun.live()
+	if len(list) == 0 {
+		return gamingProbeResult{Error: "tunnel is not connected"}
+	}
+	sess := list[0]
+	if count < 5 {
+		count = 5
+	}
+	if count > 200 {
+		count = 200
+	}
+	if interval < 20*time.Millisecond {
+		interval = 20 * time.Millisecond
+	}
+	if interval > 500*time.Millisecond {
+		interval = 500 * time.Millisecond
+	}
+	before := sess.Stats()
+	st, err := sess.OpenStream()
+	if err != nil {
+		return gamingProbeResult{Error: err.Error()}
+	}
+	safety := time.Duration(count)*interval + 6*time.Second
+	if safety < 20*time.Second {
+		safety = 20 * time.Second
+	}
+	fin := make(chan struct{})
+	defer close(fin)
+	timer := time.AfterFunc(safety, st.Reset)
+	defer timer.Stop()
+	if done != nil {
+		go func() {
+			select {
+			case <-done:
+				st.Reset()
+			case <-fin:
+			}
+		}()
+	}
+	hdr := [3]byte{0, 0, gamingProbeOp}
+	if _, err := st.Write(hdr[:]); err != nil {
+		st.Reset()
+		return gamingProbeResult{Error: err.Error()}
+	}
+
+	type echoItem struct {
+		seq uint32
+		at  time.Time
+	}
+	rxCh := make(chan echoItem, count+4)
+	go func() {
+		defer close(rxCh)
+		var buf [8]byte
+		for {
+			if _, err := io.ReadFull(st, buf[:]); err != nil {
+				return
+			}
+			seq := binary.BigEndian.Uint32(buf[:4])
+			select {
+			case rxCh <- echoItem{seq: seq, at: time.Now()}:
+			default:
+			}
+		}
+	}()
+
+	sentAt := make([]time.Time, count+1)
+	rtts := make([]float64, 0, count)
+	seen := make([]bool, count+1)
+	sent := 0
+	recv := 0
+	streamClosed := false
+
+	drainItem := func(it echoItem) {
+		if int(it.seq) >= 1 && int(it.seq) <= sent && !seen[it.seq] {
+			seen[it.seq] = true
+			recv++
+			ms := it.at.Sub(sentAt[it.seq]).Seconds() * 1000
+			if ms < 0 {
+				ms = 0
+			}
+			rtts = append(rtts, ms)
+		}
+	}
+
+	var pkt [8]byte
+	const probeTag = 0x52494654
+	for seq := 1; seq <= count; seq++ {
+		if done != nil {
+			select {
+			case <-done:
+				streamClosed = true
+			default:
+			}
+			if streamClosed {
+				break
+			}
+		}
+	nonblock:
+		for {
+			select {
+			case it, ok := <-rxCh:
+				if !ok {
+					streamClosed = true
+					break nonblock
+				}
+				drainItem(it)
+			default:
+				break nonblock
+			}
+		}
+		if streamClosed {
+			break
+		}
+		binary.BigEndian.PutUint32(pkt[:4], uint32(seq))
+		binary.BigEndian.PutUint32(pkt[4:], probeTag)
+		sentAt[seq] = time.Now()
+		if _, err := st.Write(pkt[:]); err != nil {
+			streamClosed = true
+			break
+		}
+		sent = seq
+		if seq < count {
+			t := time.NewTimer(interval)
+			select {
+			case <-t.C:
+			case <-done:
+				t.Stop()
+				streamClosed = true
+			}
+		}
+	}
+
+	drainWait := 5 * interval
+	if drainWait < 500*time.Millisecond {
+		drainWait = 500 * time.Millisecond
+	}
+	if drainWait > 1500*time.Millisecond {
+		drainWait = 1500 * time.Millisecond
+	}
+	if !streamClosed && recv < sent {
+		deadline := time.NewTimer(drainWait)
+	drainLoop:
+		for recv < sent {
+			select {
+			case it, ok := <-rxCh:
+				if !ok {
+					streamClosed = true
+					break drainLoop
+				}
+				drainItem(it)
+			case <-deadline.C:
+				break drainLoop
+			case <-done:
+				break drainLoop
+			}
+		}
+		deadline.Stop()
+	}
+	_ = st.CloseWrite()
+	st.Reset()
+
+	if sent == 0 {
+		return gamingProbeResult{Unsupported: streamClosed, Error: "gaming probe aborted"}
+	}
+	if recv == 0 && streamClosed && sent <= 3 {
+		return gamingProbeResult{Sent: sent, Unsupported: true, Error: "server does not support gaming probe"}
+	}
+	echoLoss := 100 * float64(sent-recv) / float64(sent)
+	after := sess.Stats()
+	lossPct := echoLoss
+	if dPkts := after.PktsOut - before.PktsOut; dPkts >= 5 && after.Retrans >= before.Retrans {
+		wireLoss := 100 * float64(after.Retrans-before.Retrans) / float64(dPkts)
+		if wireLoss > 100 {
+			wireLoss = 100
+		}
+		if wireLoss > lossPct {
+			lossPct = wireLoss
+		}
+	}
+	if recv == 0 || recv < max(1, sent/2) {
+		return gamingProbeResult{
+			Sent:    sent,
+			Recv:    recv,
+			LossPct: round1(lossPct),
+			Error:   fmt.Sprintf("%.0f%% packet loss (%d/%d echoes)", lossPct, recv, sent),
+		}
+	}
+	minMS, maxMS, sum := rtts[0], rtts[0], 0.0
+	var jsum float64
+	for i, v := range rtts {
+		if v < minMS {
+			minMS = v
+		}
+		if v > maxMS {
+			maxMS = v
+		}
+		sum += v
+		if i > 0 {
+			d := v - rtts[i-1]
+			if d < 0 {
+				d = -d
+			}
+			jsum += d
+		}
+	}
+	avgMS := sum / float64(len(rtts))
+	jitterMS := 0.0
+	if len(rtts) > 1 {
+		jitterMS = jsum / float64(len(rtts)-1)
+	}
+	return gamingProbeResult{
+		OK:       true,
+		Sent:     sent,
+		Recv:     recv,
+		AvgMS:    round1(avgMS),
+		MinMS:    round1(minMS),
+		MaxMS:    round1(maxMS),
+		JitterMS: round1(jitterMS),
+		LossPct:  round1(lossPct),
+	}
+}
+
+func round1(v float64) float64 {
+	return float64(int64(v*10+0.5)) / 10
+}
+
+func gamingProbeHandler(tun *tunnel) http.HandlerFunc {
+	var busy atomic.Bool
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !busy.CompareAndSwap(false, true) {
+			http.Error(w, "gaming probe already running", http.StatusTooManyRequests)
+			return
+		}
+		defer busy.Store(false)
+		n := 50
+		if v, err := strconv.Atoi(r.URL.Query().Get("n")); err == nil && v > 0 {
+			n = v
+		}
+		if n < 5 {
+			n = 5
+		}
+		if n > 200 {
+			n = 200
+		}
+		intMS := 100
+		if v, err := strconv.Atoi(r.URL.Query().Get("interval")); err == nil && v > 0 {
+			intMS = v
+		}
+		if intMS < 20 {
+			intMS = 20
+		}
+		if intMS > 500 {
+			intMS = 500
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(runGamingProbe(tun, n, time.Duration(intMS)*time.Millisecond, r.Context().Done()))
 	}
 }

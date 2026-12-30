@@ -242,9 +242,16 @@ func matrixPlan(n, car, peer, sni, binVer string, cfg func(string) string, fallb
 // ---- results (AR_*) and ranking (at_rank, speed policy + anti-censor 0.92 penalty) ----
 
 type result struct {
-	OK            bool
-	Down, Up, RTT float64
-	Why           string
+	OK             bool
+	Down, Up, RTT  float64
+	Jitter, MaxRTT float64
+	Loss           float64
+	Gaming         bool
+	Why            string
+}
+
+func gamingScore(r result) float64 {
+	return r.RTT + 2*r.Jitter + 10*r.Loss
 }
 
 func atRank(vs []variant, rs []result, policy string) []int {
@@ -263,7 +270,11 @@ func atRank(vs []variant, rs []result, policy string) []int {
 		}
 		switch policy {
 		case "latency":
-			rows = append(rows, row{rs[i].RTT, rs[i].Down + rs[i].Up, i})
+			if rs[i].Gaming {
+				rows = append(rows, row{gamingScore(rs[i]), rs[i].MaxRTT, i})
+			} else {
+				rows = append(rows, row{rs[i].RTT, -(rs[i].Down + rs[i].Up), i})
+			}
 		case "direct":
 			dp := 0.0
 			switch vs[i].Car {
@@ -282,7 +293,7 @@ func atRank(vs []variant, rs []result, policy string) []int {
 			if rows[a].k1 != rows[b].k1 {
 				return rows[a].k1 < rows[b].k1
 			}
-			return rows[a].k2 > rows[b].k2
+			return rows[a].k2 < rows[b].k2
 		}
 		if policy == "direct" {
 			if rows[a].k1 != rows[b].k1 {
@@ -770,6 +781,11 @@ func applyMatrixVariant(n string, v variant) {
 // at_print(): one result line, ✓/✗ with the bash's columns.
 func atPrint(w io.Writer, i int, vs []variant, rs []result, mb int) {
 	if rs[i].OK {
+		if rs[i].Gaming {
+			fmt.Fprintf(w, "  %s✓%s %-24s %s%4.0fms%s avg  ±%.1fms  max %4.0fms  %4.1f%% loss\n",
+				GRN, RST, atLbl(vs[i].Label, 24), BOLD, rs[i].RTT, RST, rs[i].Jitter, rs[i].MaxRTT, rs[i].Loss)
+			return
+		}
 		pk := rs[i].Down
 		if rs[i].Up > pk {
 			pk = rs[i].Up
@@ -783,6 +799,7 @@ func atPrint(w io.Writer, i int, vs []variant, rs []result, mb int) {
 
 // at_table(): the ranked results box (wide form, BOXW >= 66).
 func atTable(w io.Writer, vs []variant, rs []result, rank []int, mb, secs int) {
+	isGaming := len(rank) > 0 && rs[rank[0]].Gaming
 	peak := 10.0
 	for _, i := range rank {
 		if pk := maxF(rs[i].Down, rs[i].Up); pk > peak {
@@ -797,12 +814,19 @@ func atTable(w io.Writer, vs []variant, rs []result, rank []int, mb, secs int) {
 	boxTop(w, title)
 	if len(rank) > 0 {
 		hdr := fmt.Sprintf("%s %2s  %-18s %6s %6s %6s%s", GRY, "#", "Carrier", "Down", "Up", "RTT", RST)
+		if isGaming {
+			hdr = fmt.Sprintf("%s %2s  %-18s %6s %7s %6s %6s%s", GRY, "#", "Carrier", "Avg", "Jitter", "Max", "Loss", RST)
+		}
 		boxRow(w, hdr)
 		live := stAnim(w)
 		for k, i := range rank {
 			pk := maxF(rs[i].Down, rs[i].Up)
 			bar := "  " + tbarC(pk, peak, 6) // 6 cells: with the star the row fits boxW (it was cut with "…")
 			line := fmt.Sprintf("%2d  %-18s %6.1f %6.1f %4.0fms", k+1, atLbl(vs[i].Label, 18), rs[i].Down, rs[i].Up, rs[i].RTT)
+			if isGaming {
+				bar = ""
+				line = fmt.Sprintf("%2d  %-18s %4.0fms ±%4.1fms %4.0fms %5.1f%%", k+1, atLbl(vs[i].Label, 18), rs[i].RTT, rs[i].Jitter, rs[i].MaxRTT, rs[i].Loss)
+			}
 			if k == 0 {
 				mark := BOLD + CYN + "▸" + line + RST
 				if live {

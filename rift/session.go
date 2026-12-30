@@ -153,6 +153,10 @@ type Config struct {
 	NoMask bool
 	// NoShape turns off the random padding of small packets and the jitter on the idle keepalive (hdrmask.go).
 	NoShape bool
+	// Gaming enables the low-latency anti-desync profile for real-time UDP traffic (games/VoIP):
+	// short drop-oldest datagram queue (no bufferbloat), zero packet coalescing delay, and
+	// unthrottled datagram priority ahead of bulk streams. Purely local scheduling — no wire change.
+	Gaming bool
 	// WinMax caps the receive window this end advertises per stream, so it also caps what the peer's sender may
 	// buffer for that stream (stream.go sendCap/writeCap). Clamped to 4-64 MB; 0 = the
 	// host profile's cap (hardware.go: 4 MB lean, 16 MB standard, 32 MB highperf; a fixed 16 MB before 3.0.3). 4 MB pins the window at the base, i.e. no auto-tuning. Set it on
@@ -426,6 +430,9 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 	}
 	if cfg.Slack == 0 {
 		cfg.Slack = 8 * time.Millisecond
+	}
+	if cfg.Gaming {
+		cfg.NoShape = true
 	}
 	if cfg.PingEvery <= 0 {
 		cfg.PingEvery = 2 * time.Second
@@ -1042,6 +1049,9 @@ func (s *Session) activateWrite(st *Stream, n int) {
 // multiple active streams. First packet after >= cw idle and writes/bursts >= 4 KB flush with 0 ms delay;
 // low-RTT, local, single-stream, and datagram paths return 0 (4.6.7).
 func (s *Session) coalesceWindow() time.Duration {
+	if s.cfg.Gaming {
+		return 0
+	}
 	if s.bulk.n == 0 && (s.cc.reliable || s.cc.anyRel) && s.cc.srtt >= 30*time.Millisecond && len(s.streams) >= 4 {
 		w := s.cc.srtt / 20
 		if w > 4*time.Millisecond {

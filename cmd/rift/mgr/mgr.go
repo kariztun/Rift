@@ -153,6 +153,7 @@ func Run(args []string) int {
 
 	// raw mode for the interactive paths; restored on return
 	if IsTTY {
+		defer CurShow()
 		if restore, err := rawMode(); err == nil {
 			defer restore()
 		}

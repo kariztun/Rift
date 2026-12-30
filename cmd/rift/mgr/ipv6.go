@@ -507,7 +507,7 @@ func ReverseDials(get func(key string) string) string {
 	if get("reverse") != "true" {
 		return ""
 	}
-	for _, k := range []string{"peer", "peer-icmp", "peer-udp", "peer-tcp", "peer-tls", "peer-ws", "peer-wss", "peer-h2", "peer-h2c", "peer-grpc", "peer-stealth", "peer-sudoku", "peer-xhttp", "peer-vision", "peer-chameleon"} {
+	for _, k := range []string{"peer", "peer-icmp", "peer-gre", "peer-udp", "peer-tcp", "peer-tls", "peer-ws", "peer-wss", "peer-h2", "peer-h2c", "peer-grpc", "peer-stealth", "peer-sudoku", "peer-xhttp", "peer-vision", "peer-chameleon"} {
 		if h, _ := SplitHP(strings.TrimSpace(get(k))); h != "" {
 			return h
 		}

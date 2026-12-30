@@ -277,10 +277,14 @@ func (mgrBackend) Tunnels() []panel.Tunnel {
 	out := make([]panel.Tunnel, 0, len(names))
 	metrics := make(map[string][]string, len(names))
 	for _, n := range names {
-		u := st[mgr.Unit(n)]
+		active, enabled, uptime, restarts, carrier, reverse := effectiveFamilyTunnel(
+			n, unitMap[n], st,
+			mgr.IsAutoKharej(n), mgr.AutoIsTrimmed(n), mgr.TrimmedCarrierLabel(n),
+			mgr.Cfg, mgr.IsReverse, mgr.Unit,
+		)
 		t := panel.Tunnel{
-			Name: n, Role: mgr.Role(n), Carrier: mgr.Cfg(n, "carrier"), Reverse: mgr.IsReverse(n),
-			Active: u.Active, Enabled: u.Enabled, Paired: mgr.IsPaired(n), Uptime: u.Uptime, Restarts: u.Restarts,
+			Name: n, Role: mgr.Role(n), Carrier: carrier, Reverse: reverse,
+			Active: active, Enabled: enabled, Paired: mgr.IsPaired(n), Uptime: uptime, Restarts: restarts,
 			Auto: fileExists(filepath.Join(mgr.P.Conf, n+".auto")),
 		}
 		if t.Role == "Iran" {
@@ -305,6 +309,148 @@ func (mgrBackend) Tunnels() []panel.Tunnel {
 	}
 	tunCache, tunMetrics, tunAt = out, metrics, time.Now()
 	return out
+}
+
+func parseTrimmedCarrier(tr string) (carrier string, reverse bool) {
+	parts := strings.FieldsFunc(strings.TrimSpace(tr), func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '+' || r == ','
+	})
+	if len(parts) == 0 {
+		return "", false
+	}
+	allRev := true
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if r, ok := strings.CutPrefix(p, "r:"); ok {
+			if r != "" {
+				out = append(out, r)
+			}
+		} else {
+			allRev = false
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return "", false
+	}
+	return strings.Join(out, "+"), allRev
+}
+
+func effectiveFamilyTunnel(
+	name string,
+	units []string,
+	st map[string]mgr.UnitState,
+	isAutoKharej, isTrimmed bool,
+	trimmedLabel string,
+	cfgOf func(unit, key string) string,
+	isRevOf func(unit string) bool,
+	unitKey func(unit string) string,
+) (active, enabled bool, uptime string, restarts int, carrier string, reverse bool) {
+	parent := st[unitKey(name)]
+	active, enabled, uptime, restarts = parent.Active, parent.Enabled, parent.Uptime, parent.Restarts
+	carrier, reverse = cfgOf(name, "carrier"), isRevOf(name)
+
+	var activeHelpers []string
+	for _, su := range units {
+		if su == name {
+			continue
+		}
+		hu := st[unitKey(su)]
+		if hu.Enabled {
+			enabled = true
+		}
+		if hu.Active {
+			active = true
+			activeHelpers = append(activeHelpers, su)
+			if !parent.Active {
+				restarts += hu.Restarts
+				if uptime == "" && hu.Uptime != "" {
+					uptime = hu.Uptime
+				}
+			}
+		}
+	}
+	if !isAutoKharej {
+		return
+	}
+	addUniq := func(dst []string, v string) []string {
+		for _, x := range dst {
+			if x == v {
+				return dst
+			}
+		}
+		return append(dst, v)
+	}
+	switch {
+	case !parent.Active && len(activeHelpers) > 0:
+		if len(activeHelpers) == 1 && activeHelpers[0] == name+"-r" {
+			if c := cfgOf(name+"-r", "carrier"); c != "" {
+				carrier = c
+			}
+			reverse = true
+		} else {
+			var cars []string
+			for _, su := range activeHelpers {
+				c := cfgOf(su, "carrier")
+				if c == "" {
+					continue
+				}
+				if su == name+"-r" {
+					for _, leg := range strings.Split(c, "+") {
+						if leg != "" {
+							cars = addUniq(cars, leg+"-rev")
+						}
+					}
+				} else {
+					for _, leg := range strings.Split(c, "+") {
+						if leg != "" {
+							cars = addUniq(cars, leg)
+						}
+					}
+				}
+			}
+			if len(cars) > 0 {
+				carrier = strings.Join(cars, "+")
+			}
+			reverse = false
+		}
+	case !parent.Active && len(activeHelpers) == 0:
+		if tc, trev := parseTrimmedCarrier(trimmedLabel); tc != "" {
+			carrier, reverse = tc, trev
+		}
+	case parent.Active && len(activeHelpers) > 0 && isTrimmed:
+		var cars []string
+		for _, leg := range strings.Split(carrier, "+") {
+			if leg != "" {
+				cars = addUniq(cars, leg)
+			}
+		}
+		for _, su := range activeHelpers {
+			c := cfgOf(su, "carrier")
+			if c == "" {
+				continue
+			}
+			if su == name+"-r" {
+				for _, leg := range strings.Split(c, "+") {
+					if leg != "" {
+						cars = addUniq(cars, leg+"-rev")
+					}
+				}
+			} else {
+				for _, leg := range strings.Split(c, "+") {
+					if leg != "" {
+						cars = addUniq(cars, leg)
+					}
+				}
+			}
+		}
+		if len(cars) > 0 {
+			carrier = strings.Join(cars, "+")
+		}
+	}
+	return
 }
 
 const tunnelsTTL = 3 * time.Second
@@ -791,17 +937,13 @@ func (mgrBackend) RestartSelf() {
 }
 
 func (mgrBackend) Ports(name string) []panel.PortUse {
-	addr := mgr.Cfg(name, "metrics")
-	if addr == "" {
-		return nil
+	addrs := activeMetricsAddrs(name)
+	if len(addrs) == 0 {
+		if a := mgr.Cfg(name, "metrics"); a != "" {
+			addrs = []string{a}
+		}
 	}
-	r, err := panelHTTP.Get("http://" + addr + "/ports")
-	if err != nil {
-		return nil
-	}
-	defer r.Body.Close()
-	var m map[string]map[string]any
-	if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&m) != nil {
+	if len(addrs) == 0 {
 		return nil
 	}
 	f := func(v any) float64 { x, _ := v.(float64); return x }
@@ -814,17 +956,53 @@ func (mgrBackend) Ports(name string) []panel.PortUse {
 			cur[mgr.SpecT(s)] = true
 		}
 	}
-	var out []panel.PortUse
-	for port, p := range m {
-		if !cur[port] {
+	byPort := map[string]*panel.PortUse{}
+	for _, addr := range addrs {
+		r, err := panelHTTP.Get("http://" + addr + "/ports")
+		if err != nil {
 			continue
 		}
-		u := panel.PortUse{Port: port, Up: f(p["bytes_up_total"]), Down: f(p["bytes_down_total"]), RateUp: f(p["rate_bps_up"]),
-			RateDown: f(p["rate_bps_down"]), Conns: f(p["conns_active"]), RateLimit: f(p["rate_limit_bps"]),
-			QuotaLimit: f(p["quota_limit"]), QuotaUsed: f(p["quota_used"]), ResetsAt: int64(f(p["quota_resets_at"]))}
-		u.Exceeded, _ = p["quota_exceeded"].(bool)
-		u.Period, _ = p["quota_period"].(string)
-		out = append(out, u)
+		var m map[string]map[string]any
+		err = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&m)
+		r.Body.Close()
+		if err != nil {
+			continue
+		}
+		for port, p := range m {
+			if !cur[port] {
+				continue
+			}
+			u, ok := byPort[port]
+			if !ok {
+				u = &panel.PortUse{Port: port}
+				byPort[port] = u
+			}
+			u.Up += f(p["bytes_up_total"])
+			u.Down += f(p["bytes_down_total"])
+			u.RateUp += f(p["rate_bps_up"])
+			u.RateDown += f(p["rate_bps_down"])
+			u.Conns += f(p["conns_active"])
+			u.QuotaUsed += f(p["quota_used"])
+			if rl := f(p["rate_limit_bps"]); rl > u.RateLimit {
+				u.RateLimit = rl
+			}
+			if ql := f(p["quota_limit"]); ql > u.QuotaLimit {
+				u.QuotaLimit = ql
+			}
+			if ra := int64(f(p["quota_resets_at"])); ra > u.ResetsAt {
+				u.ResetsAt = ra
+			}
+			if ex, _ := p["quota_exceeded"].(bool); ex {
+				u.Exceeded = true
+			}
+			if u.Period == "" {
+				u.Period, _ = p["quota_period"].(string)
+			}
+		}
+	}
+	out := make([]panel.PortUse, 0, len(byPort))
+	for _, u := range byPort {
+		out = append(out, *u)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, _ := strconv.Atoi(out[i].Port)
@@ -835,19 +1013,34 @@ func (mgrBackend) Ports(name string) []panel.PortUse {
 }
 
 func (mgrBackend) QuotaReset(name string, port int) error {
-	addr := mgr.Cfg(name, "metrics")
-	if addr == "" {
+	addrs := activeMetricsAddrs(name)
+	if len(addrs) == 0 {
+		if a := mgr.Cfg(name, "metrics"); a != "" {
+			addrs = []string{a}
+		}
+	}
+	if len(addrs) == 0 {
 		return fmt.Errorf("the tunnel has no metrics server")
 	}
-	r, err := panelHTTP.Post("http://"+addr+"/quota/reset?port="+strconv.Itoa(port), "", nil)
-	if err != nil {
-		return err
+	var lastErr error
+	okAny := false
+	for _, addr := range addrs {
+		r, err := panelHTTP.Post("http://"+addr+"/quota/reset?port="+strconv.Itoa(port), "", nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("the tunnel answered %s", r.Status)
+			continue
+		}
+		okAny = true
 	}
-	r.Body.Close()
-	if r.StatusCode != http.StatusOK {
-		return fmt.Errorf("the tunnel answered %s", r.Status)
+	if okAny {
+		return nil
 	}
-	return nil
+	return lastErr
 }
 
 func (mgrBackend) LatestVersion() string { return mgr.LatestVersion() }

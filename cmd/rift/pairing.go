@@ -739,6 +739,57 @@ func (u *unitSource) visible(n string) bool {
 	return true
 }
 
+func (u *unitSource) siblingHelpers(n string) []string {
+	if u.dir == "" {
+		return nil
+	}
+	var out []string
+	if _, err := os.Stat(filepath.Join(u.dir, n+"-r.yml")); err == nil {
+		out = append(out, n+"-r")
+	}
+	ents, _ := os.ReadDir(u.dir)
+	prefix := n + "-e-"
+	for _, e := range ents {
+		nm := e.Name()
+		if !strings.HasPrefix(nm, prefix) || !strings.HasSuffix(nm, ".yml") {
+			continue
+		}
+		out = append(out, strings.TrimSuffix(nm, ".yml"))
+	}
+	return out
+}
+
+func (u *unitSource) unitActive(name string) bool {
+	if sup := activeSupervisor(); sup != nil {
+		st, ok := sup.Tunnels()[name]
+		return ok && st.State == "active"
+	}
+	return exec.Command("systemctl", "is-active", "--quiet", unitPrefix()+"@"+name).Run() == nil
+}
+
+func (u *unitSource) cfgCarrierMetrics(name string) (car, metrics string) {
+	raw, err := os.ReadFile(filepath.Join(u.dir, name+".yml"))
+	if err != nil {
+		return "", ""
+	}
+	if cfg, err := parseConfig(string(raw), nil); err == nil {
+		car, _ = cfg.get("carrier")
+		metrics, _ = cfg.get("metrics")
+		return car, metrics
+	}
+	for _, l := range strings.Split(string(raw), "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(stripComment(l)), ":")
+		v = unquote(strings.TrimSpace(v))
+		switch strings.TrimSpace(k) {
+		case "carrier":
+			car = v
+		case "metrics":
+			metrics = v
+		}
+	}
+	return car, metrics
+}
+
 // sibling reads one visible tunnel's carrier, ports and metrics address from its config.
 func (u *unitSource) sibling(n string) (rift.ScepterTunnelInfo, bool) {
 	if !u.isLink() || n == "" || strings.ContainsAny(n, "/\\") || !u.visible(n) {
@@ -767,12 +818,34 @@ func (u *unitSource) sibling(n string) (rift.ScepterTunnelInfo, bool) {
 		}
 		t.Ports = ymlPorts(string(raw))
 	}
-	if sup := activeSupervisor(); sup != nil {
-		if st, ok := sup.Tunnels()[n]; ok && st.State == "active" {
-			t.State, t.Health = "active", "ok"
-		}
-	} else if exec.Command("systemctl", "is-active", "--quiet", unitPrefix()+"@"+n).Run() == nil {
+	if u.unitActive(n) {
 		t.State, t.Health = "active", "ok"
+	} else {
+		var hCars []string
+		var hMetrics string
+		for _, h := range u.siblingHelpers(n) {
+			if !u.unitActive(h) {
+				continue
+			}
+			hc, hm := u.cfgCarrierMetrics(h)
+			if hc != "" {
+				hCars = append(hCars, hc)
+			}
+			if hMetrics == "" && hm != "" {
+				hMetrics = hm
+			}
+		}
+		if len(hCars) > 0 {
+			t.State, t.Health = "active", "ok"
+			t.Carrier = strings.Join(hCars, "+")
+			if hMetrics != "" {
+				t.Metrics = hMetrics
+			}
+		} else if tb, err := os.ReadFile(filepath.Join(u.dir, n+".trimmed")); err == nil {
+			if tc, _ := parseTrimmedCarrier(string(tb)); tc != "" {
+				t.Carrier = tc
+			}
+		}
 	}
 	return t, true
 }
@@ -821,14 +894,23 @@ func (u *unitSource) siblingLogs(n string, tail int) ([]string, bool) {
 	if _, ok := u.sibling(n); !ok {
 		return nil, false
 	}
+	target := n
+	if !u.unitActive(n) {
+		for _, h := range u.siblingHelpers(n) {
+			if u.unitActive(h) {
+				target = h
+				break
+			}
+		}
+	}
 	if sup := activeSupervisor(); sup != nil {
-		lines, err := sup.Logs(n, tail)
+		lines, err := sup.Logs(target, tail)
 		if err != nil {
 			return []string{}, true
 		}
 		return lines, true
 	}
-	out, _ := exec.Command("journalctl", "-u", unitPrefix()+"@"+n, "-n", strconv.Itoa(tail), "--no-pager", "-o", "cat").Output()
+	out, _ := exec.Command("journalctl", "-u", unitPrefix()+"@"+target, "-n", strconv.Itoa(tail), "--no-pager", "-o", "cat").Output()
 	lines := []string{}
 	for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 		if l != "" {

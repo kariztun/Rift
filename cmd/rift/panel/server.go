@@ -759,7 +759,11 @@ func (s *Server) sample(now time.Time) {
 		c, ok := fetched[i].lastStats, fetched[i].ok
 		row.Metrics = ok
 		if ok {
-			row.Alive, row.RTT, row.Streams, row.Conns = c.Alive, c.RTTms, c.Streams, c.Conns
+			conns := c.Conns
+			if conns == 0 && c.Streams > 0 {
+				conns = c.Streams
+			}
+			row.Alive, row.RTT, row.Streams, row.Conns = c.Alive, c.RTTms, c.Streams, conns
 			row.KernFwd, row.KernFwdWhy = c.KernFwd, c.KernFwdWhy
 			p, had := s.last[t.Name]
 			if p.From != c.From { // the sum of other processes: the difference is not traffic

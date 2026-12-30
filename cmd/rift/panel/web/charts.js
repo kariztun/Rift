@@ -1,28 +1,91 @@
 // The panel's other pictures of data: the uptime ribbon, the speed dial, the run history, the clock and the month.
 import {RM,h,sv,$$,tip,tipAt,tipOff,tb,hm,hms,dur,when,dayName,spl,sum,nowD} from './ui.js';
-/* ---- the uptime ribbon: one continuous band per tunnel, cut exactly where the link was lost ----
-   w is the panel's watchdog row: from, seen, spans [[start,end]], hours, ongoing_since. One time line runs through every
-   ribbon of a card, so an outage that hit all tunnels at once reads as one event. */
-export function ribbons(rows,o={}){const box=h('div.rbs'+(o.big?'.big':'')),cur=h('div.rcur',null,h('span.n'));const day=86400;
-  rows.forEach((w,k)=>{const from=w.from,to=from+day,x=t=>Math.max(0,Math.min(100,(t-from)/day*100)),seen=Math.max(from,w.seen||to),band=h('div.rband',{css:{'--w':k}});
-    if(seen>from)band.append(h('i.rno',{css:{left:0,width:x(seen)+'%'}}));
-    const spans=(w.spans||[]).slice().sort((a,b)=>a[0]-b[0]);let at=seen;const upTo=t=>{if(t>at)band.append(h('i.rup',{css:{left:x(at)+'%',width:x(t)-x(at)+'%'}}));};
-    spans.forEach(([a,b])=>{upTo(a);at=Math.max(at,b)});if(at<to)upTo(to);
-    spans.forEach(([a,b])=>band.append(h('i.rdn'+(w.ongoing_since===a?'.on':''),{css:{left:x(a)+'%',width:x(b)-x(a)+'%'}})));
-    if(!w.off)band.append(h('i.rnow'+(w.ongoing_since?'.bad':'')));
-    const line=h('div.rrow',null,o.names===false?null:h('div.rh',null,h('span',null,h('i.d',{css:{color:o.col?o.col(w.name):'var(--dim)'}}),w.name),h('span.n'+(w.ongoing_since?'.badt':'.mut'),null,w.ongoing_since?'down for '+dur(to-w.ongoing_since):w.seen?spl(Math.floor(w.uptime_pct*100)/100,'%'):'no data')),band);
-    const say=e=>{const r=band.getBoundingClientRect(),p=Math.max(0,Math.min(.9999,(e.clientX-r.left)/r.width)),t=from+p*day,near=spans.map(s=>[Math.max(0,s[0]-t,t-s[1])/day*r.width,s]).sort((a,b)=>a[0]-b[0])[0],hit=near&&near[0]<7?near[1]:null;
-      const q=box.getBoundingClientRect();cur.classList.add('on');cur.style.transform='translateX('+(r.left-q.left+p*r.width)+'px)';cur.firstChild.textContent=hm(t);
-      $$('.rdn.hot').forEach(i=>i.classList.remove('hot'));if(hit)[...band.querySelectorAll('.rdn')][spans.indexOf(hit)]?.classList.add('hot');
-      const i=Math.floor((t-from)/3600),hs=from+i*3600,he=hs+3600,inH=spans.filter(s=>s[1]>hs&&s[0]<he),lost=sum(inH,s=>Math.min(he,s[1])-Math.max(hs,s[0]));
-      const head=w.name+', '+hm(hs)+' to '+(i===23?'now':hm(he));let b;
-      if(he<=seen||!w.seen)b=tb(head,'no data',[],'The panel was not watching this tunnel yet.');
-      else if(!inH.length)b=tb(head,'100 %',[],hs<seen?'Up since the panel started watching at '+hm(seen)+'.':'Up the whole hour.');
-      else b=tb(head,'down '+dur(lost),inH.slice(0,4).map(s=>({c:s===hit?'var(--red)':null,l:hms(s[0]),v:w.ongoing_since===s[0]?'still down':dur(s[1]-s[0])})),(inH.length>4?'And '+(inH.length-4)+' more. ':'')+'It should run, but had no live link to the other server.');
-      tipAt(band,e.clientX,r.top,r.bottom,b)};
-    band.addEventListener('pointermove',say);band.addEventListener('pointerdown',say);band.addEventListener('pointerleave',()=>{tipOff(band);cur.classList.remove('on');$$('.rdn.hot').forEach(i=>i.classList.remove('hot'))});box.append(line)});
-  box.append(cur);const f=rows[0]&&rows[0].from;if(f&&o.axis!==false){const ax=h('div.rax.n',{'aria-hidden':'true'});for(let i=0;i<=24;i+=6)ax.append(h('span',null,i===24?'now':hm(f+i*3600)));box.append(ax)}
-  box.setAttribute('role','img');box.setAttribute('aria-label',rows.map(w=>w.name+' '+(w.seen?w.uptime_pct.toFixed(2)+' % up, '+w.outages+' outages':'no data')).join('; '));return box}
+import {t as tr} from './i18n.js';
+/* ---- unified 48-bucket uptime model & ribbon: one real timeline across every panel view ----
+   w is the panel's watchdog row: from, seen, spans [[start,end]], hours, ongoing_since. */
+export function uptimeBuckets(w,count=48){
+  const day=86400,step=day/count;
+  const from=w&&w.from?w.from:Math.floor(Date.now()/1000)-day;
+  const to=from+day;
+  const seen=w&&w.seen?Math.max(from,Math.min(to,w.seen)):0;
+  const rawSpans=((w&&w.spans)||[]).map(([a,b])=>[Math.max(from,a),Math.min(to,b)]).filter(([a,b])=>b>a).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const merged=[];
+  rawSpans.forEach(([a,b])=>{
+    const prev=merged[merged.length-1];
+    if(prev&&a<=prev[1])prev[1]=Math.max(prev[1],b);
+    else merged.push([a,b]);
+  });
+  const ogStart=w&&w.ongoing_since?Math.max(from,w.ongoing_since):0;
+  const buckets=[];
+  for(let i=0;i<count;i++){
+    const bs=from+i*step,be=bs+step;
+    if(!seen||be<=seen){
+      buckets.push({i,bs,be,obsStart:be,span:0,lost:0,pct:null,state:'nodata',ongoing:false,spans:[]});
+      continue;
+    }
+    const obsStart=Math.max(bs,seen),span=Math.max(1,be-obsStart);
+    const inB=rawSpans.filter(([a,b])=>b>obsStart&&a<be);
+    const lost=Math.min(span,sum(merged,([a,b])=>Math.max(0,Math.min(be,b)-Math.max(obsStart,a))));
+    const ongoing=!!(w&&w.ongoing_since&&w.ongoing_since<be&&(inB.some(([a])=>a===ogStart)||(i===count-1&&w.ongoing_since<=to)));
+    const pct=Math.max(0,Math.min(100,(span-lost)*100/span));
+    const state=lost===0?'up':(ongoing||lost>=300||lost/span>=0.25)?'down':'warn';
+    buckets.push({i,bs,be,obsStart,span,lost,pct,state,ongoing,spans:inB});
+  }
+  return{from,to,seen,buckets};
+}
+export function ribbons(rows,o={}){
+  const count=o.buckets||48;
+  const box=h('div.rbs'+(o.big?'.big':'')+(o.deck?'.deck':'')),cur=h('div.rcur',null,h('span.n'));
+  rows.forEach((w,k)=>{
+    const {from,seen,buckets}=uptimeBuckets(w,count);
+    const band=h('div.rband',{css:{'--w':k}});
+    buckets.forEach(b=>band.append(h('i.rb-b.'+b.state+(b.ongoing?'.on':''))));
+    const line=h('div.rrow',null,o.names===false?null:h('div.rh',null,
+      h('span',null,h('i.d',{css:{color:o.col?o.col(w.name):'var(--dim)'}}),w.name),
+      h('span.n'+(w.ongoing_since?'.badt':'.mut'),null,w.ongoing_since?tr('downFor',{d:dur(from+86400-w.ongoing_since)}):w.seen?spl(Math.floor(w.uptime_pct*100)/100,'%'):tr('noDataLabel'))),band);
+    const say=e=>{
+      const r=band.getBoundingClientRect();
+      if(!r.width)return;
+      const p=Math.max(0,Math.min(0.9999,(e.clientX-r.left)/r.width));
+      const idx=Math.floor(p*buckets.length),b=buckets[idx];
+      const q=box.getBoundingClientRect();
+      cur.classList.add('on');
+      cur.style.transform='translateX('+(r.left-q.left+(idx+0.5)/buckets.length*r.width)+'px)';
+      cur.firstChild.textContent=hm(b.bs);
+      $$('.rb-b.hot').forEach(el=>el.classList.remove('hot'));
+      band.children[idx]?.classList.add('hot');
+      const head=w.name+', '+hm(b.bs)+' – '+(idx===buckets.length-1?tr('nowLabel'):hm(b.be));
+      let body;
+      if(b.state==='nodata')body=tb(head,tr('noDataLabel'),[],tr('notWatchedYet'));
+      else if(b.state==='up')body=tb(head,'100%',[],b.bs<seen?tr('upSinceTime',{t:hm(seen)}):tr('upWholeSlot'));
+      else{
+        const val=b.pct.toFixed(1)+'% · '+tr('downShort',{d:dur(Math.max(1,b.lost))});
+        const list=b.spans.slice(0,4).map(s=>({c:b.state==='down'?'var(--red)':'var(--amber)',l:hms(s[0]),v:w.ongoing_since===s[0]?tr('stillDownLabel'):dur(Math.max(1,s[1]-s[0]))}));
+        const note=(b.spans.length>4?tr('andMoreShort',{n:b.spans.length-4})+' ':'')+(b.state==='warn'?tr('briefBlipNote'):tr('noLinkNote'));
+        body=tb(head,val,list,note);
+      }
+      tipAt(band,e.clientX,r.top,r.bottom,body);
+    };
+    band.addEventListener('pointermove',say);
+    band.addEventListener('pointerdown',say);
+    band.addEventListener('pointerleave',()=>{tipOff(band);cur.classList.remove('on');$$('.rb-b.hot').forEach(el=>el.classList.remove('hot'))});
+    box.append(line);
+  });
+  box.append(cur);
+  const f=rows[0]&&rows[0].from;
+  if(f&&o.axis!==false){
+    const ax=h('div.rax.n',{'aria-hidden':'true'});
+    if(o.compactAxis){
+      ax.append(h('span',null,hm(f)),h('span',null,hm(f+43200)),h('span',null,tr('nowLabel')));
+    }else{
+      for(let i=0;i<=24;i+=6)ax.append(h('span',null,i===24?tr('nowLabel'):hm(f+i*3600)));
+    }
+    box.append(ax);
+  }
+  box.setAttribute('role','img');
+  box.setAttribute('aria-label',rows.map(w=>w.name+' '+(w.seen?w.uptime_pct.toFixed(2)+' % up, '+w.outages+' outages':'no data')).join('; '));
+  return box;
+}
 /* ---- the speed dial: an even-spaced scale that suits 2 MB/s and 200 MB/s alike ---- */
 const STOPS=[0,1,5,10,25,50,100,250,1000];
 const pos=v=>{for(let i=1;i<STOPS.length;i++)if(v<=STOPS[i])return Math.min(1,(i-1+(v-STOPS[i-1])/(STOPS[i]-STOPS[i-1]))/7);return 1};

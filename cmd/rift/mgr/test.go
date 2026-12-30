@@ -185,6 +185,44 @@ func fetchSpeedtestCtx(ctx context.Context, metricsAddr, dir string, mb int) (*s
 	return &r, nil
 }
 
+type gamingProbeRes struct {
+	OK          bool    `json:"ok"`
+	Unsupported bool    `json:"unsupported"`
+	Sent        int     `json:"sent"`
+	Recv        int     `json:"recv"`
+	AvgMS       float64 `json:"avg_ms"`
+	MinMS       float64 `json:"min_ms"`
+	MaxMS       float64 `json:"max_ms"`
+	JitterMS    float64 `json:"jitter_ms"`
+	LossPct     float64 `json:"loss_pct"`
+	Error       string  `json:"error"`
+}
+
+func fetchGamingProbeCtx(ctx context.Context, metricsAddr string, count, intervalMS int) (*gamingProbeRes, error) {
+	url := fmt.Sprintf("http://%s/gamingprobe?n=%d&interval=%d", metricsAddr, count, intervalMS)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return &gamingProbeRes{Unsupported: true, Error: "gaming probe unavailable"}, nil
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	var r gamingProbeRes
+	if err := json.Unmarshal(body, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
 // SpeedTestDefault is the doctor's tail call: 10 MB each way (the bash default).
 func SpeedTestDefault(name string, w io.Writer) { SpeedTest(name, 10, w) }
 

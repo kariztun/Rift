@@ -18,11 +18,11 @@ type niOpts struct {
 	Carrier, Name, Listen, Path, Addr, SNI, CDN, Ports, Mbps string
 	FakeSNI, FakeMode, FakeTTL, PoolRot, PoolBytes, Preset   string
 	Test, ECH, Governor, DNSListen, SrcIP                    string
-	Token, Map, Pick, Policy                                 string
+	Token, Map, Pick, Policy, BondMode                       string
 	Use                                                      string // --use LABELS: take these tested rows, no new test (4.5.1)
 	Bind                                                     string // no flag: the pairing link binds its dummy map to 127.0.0.1
 	Sessions, Conns, MTU, UDPHop                             int
-	UDPDNS, Extended                                         bool
+	UDPDNS, Extended, Gaming                                 bool
 	IPv6                                                     bool // --ipv6: the new tunnel's link goes over IPv6 (5.0.2)
 	NoCDN                                                    bool // no flag: the test that moves a tunnel to IPv6 leaves Cloudflare out
 }
@@ -214,6 +214,13 @@ func niParse(args []string) error {
 				return fmt.Errorf("bad --udp-hop %q", v)
 			}
 			NI.UDPHop = atoi(v)
+		case "--bond-mode":
+			switch strings.ToLower(v) {
+			case "balanced", "active-backup", "replicate", "adaptive":
+				NI.BondMode = strings.ToLower(v)
+			default:
+				return fmt.Errorf("bad --bond-mode %q (balanced|active-backup|replicate|adaptive)", v)
+			}
 		default:
 			return fmt.Errorf("unhandled flag %s", f)
 		}
@@ -229,6 +236,8 @@ func niParse(args []string) error {
 			NI.Extended = true
 		case "--ipv6":
 			NI.IPv6 = true
+		case "--gaming":
+			NI.Gaming = true
 		default:
 			return fmt.Errorf("unhandled flag %s", f)
 		}
@@ -255,7 +264,7 @@ func niParse(args []string) error {
 			f, v = f[:j], f[j+1:]
 		}
 		switch f {
-		case "--yes", "--udp-dns", "--extended", "--ipv6":
+		case "--yes", "--udp-dns", "--extended", "--ipv6", "--gaming":
 			if err := boolFlag(f); err != nil {
 				return err
 			}

@@ -176,7 +176,7 @@ export function trafficPage(jump){
   const upCard=part('x-up',[W.map(w=>[w.name,w.outages,w.ongoing_since,w.off]),slow],()=>
     h('section.glass.trf-bcard',{id:'uptime',css:{padding:'16px 18px'}},
       h('div.c-head',null,h('span.c-title',null,tr('uptimeStripTitle'),' ',h('span.dim',null,tr('last24h'))),
-        h('span.key',null,h('i',{css:{background:'var(--green)'}}),'up',h('i',{css:{background:'var(--red)'}}),tr('noLinkSub'))),
+        h('span.key',null,h('i',{css:{background:'var(--emerald)'}}),tr('upStateLabel'),h('i',{css:{background:'var(--amber)'}}),tr('briefDropLabel'),h('i',{css:{background:'var(--red)'}}),tr('noLinkSub'))),
       W.length?ribbons(W,{big:true,col:colOf}):h('p.mut.pe',null,'Watching starts with the first tunnel.')));
   if(jump==='uptime')requestAnimationFrame(()=>setTimeout(()=>{const e=document.getElementById('uptime');if(e&&!e.dataset.at){e.dataset.at=1;e.scrollIntoView({block:'center',behavior:'smooth'});e.classList.add('flash')}},120));
 

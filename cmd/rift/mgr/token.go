@@ -255,7 +255,7 @@ func rebuildKharejToken(n string) bool {
 	if strings.Contains(head, "Kept by rift-manager from auto tunnel") || strings.Contains(head, "auto: every carrier at once") {
 		lp := ""
 		if rev == "1" {
-			pip := Cfg(n, "peer-icmp")
+			pip := orStr(Cfg(n, "peer-icmp"), Cfg(n, "peer-gre"))
 			if pip == "" {
 				pip, lp = SplitHP(Cfg(n, "peer"))
 			}

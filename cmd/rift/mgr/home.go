@@ -319,6 +319,11 @@ func stateText(n string, ti *tunnelInfo) string {
 
 func carrierText(n string) string {
 	c := p1CarrierLabel(n)
+	if c == "auto" {
+		if tc := trimmedCarrierLabel(n); tc != "" {
+			c = tc
+		}
+	}
 	if strings.Contains(c, "+") {
 		c = strings.ReplaceAll(c, "+", " + ")
 	}
@@ -1278,6 +1283,7 @@ func pairLines(w io.Writer) {
 
 func tunnelsScreen() {
 	sel := 0
+	ClearScreen()
 	for {
 		names := listedTunnels()
 		if len(names) == 0 {
@@ -1305,6 +1311,8 @@ func tunnelsScreen() {
 		switch strings.ToLower(k) {
 		case "eof", "esc", "q", "0":
 			return
+		case "tick", "move":
+			continue
 		case "n":
 			dispatch("new_tunnel")
 		case "r":
@@ -1330,6 +1338,8 @@ func tunnelsScreen() {
 			Title(Stdout, "Delete "+n, "")
 			runFlow("delete_tunnel", n)
 			Pause()
+		default:
+			continue
 		}
 		ClearScreen()
 	}

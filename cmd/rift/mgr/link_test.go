@@ -275,7 +275,7 @@ func TestAutoConnectFirstOrder(t *testing.T) {
 	if err != nil || ch.Carrier != "tcp" || ch.Rev != "1" {
 		t.Fatalf("tcp reverse: ch=%+v err=%v", ch, err)
 	}
-	if !slices.Equal(tried, []string{"icmp", "udp", "tcp", "tls", "icmp reverse", "tcp reverse"}) {
+	if !slices.Equal(tried, []string{"icmp", "udp", "tcp", "tls", "icmp reverse", "gre reverse", "tcp reverse"}) {
 		t.Fatalf("reverse tried = %v", tried)
 	}
 }

@@ -37,10 +37,12 @@ func InitTerm(f *os.File) {
 	}
 }
 
-// ClearScreen clears only on a tty, like the bash clear_screen (\e[H\e[2J).
+// ClearScreen clears the visible viewport in-place on a tty without pushing old
+// frames into terminal scrollback, and invalidates the Frame cache.
 func ClearScreen() {
+	resetFrame()
 	if IsTTY {
-		fmt.Fprint(Stdout, "\x1b[H\x1b[2J")
+		fmt.Fprint(Stdout, "\x1b[H\x1b[J")
 	}
 }
 
@@ -276,6 +278,8 @@ func Ask(prompt, def string) string {
 		ReplyV = def
 		return def
 	}
+	resetFrame()
+	CurShow()
 	dpart := ""
 	if def != "" {
 		dpart = " " + GRY + "[" + def + "]" + RST
@@ -297,6 +301,8 @@ func AskSecret(prompt, defHint string) string {
 		ReplyV = ""
 		return ""
 	}
+	resetFrame()
+	CurShow()
 	dpart := ""
 	if defHint != "" {
 		dpart = " " + GRY + "[" + defHint + "]" + RST
@@ -365,6 +371,8 @@ func Confirm(prompt string, defYes bool) bool {
 		fmt.Fprintf(Stdout, "  ? %s -> %s\n", prompt, ans)
 		return defYes
 	}
+	resetFrame()
+	CurShow()
 	for t := 0; t < 3; t++ {
 		fmt.Fprintf(Stdout, "  %s?%s %s %s[%s]%s ", CYN, RST, prompt, GRY, lab, RST)
 		key, _, ok := KeyRead(0)
@@ -393,6 +401,7 @@ func Confirm(prompt string, defYes bool) bool {
 
 // Pause mirrors pause(): any key goes back.
 func Pause() {
+	resetFrame()
 	fmt.Fprintf(Stdout, "\n  %sPress any key to go back...%s", GRY, RST)
 	KeyRead(0)
 	fmt.Fprintln(Stdout)

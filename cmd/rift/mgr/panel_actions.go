@@ -365,14 +365,21 @@ func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string
 	isRev := false
 	if rc, ok := strings.CutPrefix(carrier, "reverse-"); ok {
 		ip := publicIPNow()
-		if !IsRpool(rc) || ip == "" {
-			return "", "", fmt.Errorf("reverse needs one of tcp, tls, ws, wss, h2, h2c, grpc, udp and this server's public IP")
+		if rc == "gre" {
+			if !isIPv4(ip) {
+				return "", "", fmt.Errorf("reverse gre needs this server's public IPv4 address")
+			}
+			carrier, params, isRev = "gre", map[string]string{"reverse": "true", "peer": ip}, true
+		} else {
+			if !IsRpool(rc) || ip == "" {
+				return "", "", fmt.Errorf("reverse needs one of gre, tcp, tls, ws, wss, h2, h2c, grpc, udp and this server's public IP")
+			}
+			port, err := randOpenPort(p2Rproto(rc), nil)
+			if err != nil {
+				return "", "", err
+			}
+			carrier, params, isRev = rc, map[string]string{"reverse": "true", "peer": JoinHP(ip, strconv.Itoa(port))}, true
 		}
-		port, err := randOpenPort(p2Rproto(rc), nil)
-		if err != nil {
-			return "", "", err
-		}
-		carrier, params, isRev = rc, map[string]string{"reverse": "true", "peer": JoinHP(ip, strconv.Itoa(port))}, true
 	}
 	if carrier == "vision" {
 		if params == nil {

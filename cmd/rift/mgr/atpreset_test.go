@@ -95,7 +95,7 @@ func TestAutoVariantsReverseOnly(t *testing.T) {
 		}
 		labels = append(labels, v.Label)
 	}
-	want := "icmp reverse,udp reverse,tcp reverse,tls reverse"
+	want := "icmp reverse,gre reverse,udp reverse,tcp reverse,tls reverse"
 	if got := strings.Join(labels, ","); got != want {
 		t.Errorf("rows = %q (want %q)", got, want)
 	}

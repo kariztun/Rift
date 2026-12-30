@@ -200,6 +200,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	udpDNSEdns := fs.Bool("udp-dns-edns", false, "udp carrier with udp-dns: make the frames structurally complete DNS (3.3.8; both ends) - queries add an EDNS0 OPT record (ARCOUNT=1, size 1232) and the server replies as real answers that echo the query's id and question and carry the tunnel packet as TXT RDATA, instead of ANCOUNT=0 ciphertext after the question. A legacy query still gets the legacy reply, so the server can enable this while clients upgrade; a legacy server cannot parse the OPT")
 	probeGuard := fs.Bool("probe-guard", false, "ws|wss|h2|h2c|grpc carriers: the server answers a tunnel request only when it carries the key-derived X-Request-Id token, so an active prober gets the decoy/nginx pages instead of a real 101/200 (3.3.8; both ends; default off keeps older peers interoperable)")
 	shape := fs.Bool("shape", true, "randomize idle traffic: pad small packets (acks, keepalives, key exchange) to random sizes and jitter the keepalive interval around -ping-every (3.0.0; wire-compatible with older peers)")
+	gaming := fs.Bool("gaming", false, "low-latency anti-desync gaming profile (UDP priority, drop-oldest queue, no shape/batch jitter, 8 KB burst cap, sensitive 0.3% FEC)")
 	pingEvery := fs.Int("ping-every", 2, "idle keepalive interval, seconds (raise on paths whose filter rate-limits steady periodic packets into a penalty box: live 2026-10-22 saw 30 echo req/min collapse to 95% loss until a ~5 min cooldown; both ends use their own value)")
 	dnsUpstream := fs.String("dns-relay-upstream", "8.8.8.8:53", "The exit server recursive resolver used by the internal DNS relay (port 53, -ech ladder); empty = 8.8.8.8:53")
 	icmpType := fs.String("icmp-type", "echo", "icmp carrier: echo|timestamp - the ICMP request type the client sends (the server answers with the matching reply: 8/0, 13/14); both ends must use the same. info|mask are accepted, but the Linux kernel does not answer them")
@@ -646,8 +647,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	if autoConns && *nSess > 1 { // every session has its own pool, and the server counts them all against one address
 		*conns = hp.ConnsFor(*nSess)
 	}
-	if *reverse && !anyPool && !seen["icmp"] && !seen["udp"] {
-		return tunnelExitError{code: 2, msg: fmt.Sprintf("-reverse needs icmp, udp or a connection-pool carrier (tcp|tls|ws|wss|h2|h2c|grpc), not %q", *carrier)}
+	if *reverse && !anyPool && !seen["icmp"] && !seen["udp"] && !seen["gre"] {
+		return tunnelExitError{code: 2, msg: fmt.Sprintf("-reverse needs icmp, udp, gre or a connection-pool carrier (tcp|tls|ws|wss|h2|h2c|grpc), not %q", *carrier)}
 	}
 	if *nSess != 1 && !server {
 		switch {
@@ -853,12 +854,18 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			}
 			pio, raw = ic, ic
 		case "gre", "ipip":
-			if rev {
-				return nil, nil, fmt.Errorf("%s carrier: -reverse is not supported (use icmp, udp or a pool carrier)", carrier)
+			if rev && carrier == "ipip" {
+				return nil, nil, fmt.Errorf("%s carrier: -reverse is not supported (use gre, icmp, udp or a pool carrier)", carrier)
 			}
-			r, err := rift.NewRawIPIO(carrier == "gre", server, peer, src, k)
+			r, err := rift.NewRawIPIOReverse(carrier == "gre", server, rev, peer, src, k)
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s socket: %v", carrier, err)
+			}
+			if rev && server {
+				if peer == "" {
+					logf("reverse gre: no -peer (the client's IP) set, so this server only answers; set it to open stateful cloud firewalls")
+				}
+				r.Knock(3 * time.Second)
 			}
 			pio, raw = r, r
 		case "gre-tcp", "ipip-tcp":
@@ -1288,12 +1295,35 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			maxPayload = v
 		}
 	}
+	fecOnFlag := *fecMode == "auto"
+	noShape := !*shape
+	burstBytes := float64(*burstCap) * 1024
+	if *gaming {
+		if !explicit["shape"] && !cfgKeys["shape"] {
+			noShape = true
+		}
+		if batchMode == 0 {
+			batchMode = -1
+		}
+		if !explicit["fec"] && !cfgKeys["fec"] {
+			fecOnFlag = true
+		}
+		if fecOnFlag && !explicit["fec-on-loss"] && !cfgKeys["fec-on-loss"] {
+			fecOn = 0.003
+		}
+		if fecOnFlag && !explicit["fec-off-loss"] && !cfgKeys["fec-off-loss"] {
+			fecOff = 0.001
+		}
+		if !explicit["burst-cap"] && !cfgKeys["burst-cap"] {
+			burstBytes = 8 * 1024
+		}
+	}
 	cfg := rift.Config{
 		Server: server, Key: k, Paths: *lanes, MaxBps: *maxMB * 1e6, Slack: time.Duration(*slackMs) * time.Millisecond,
-		PingEvery: time.Duration(*pingEvery) * time.Second, NoMask: !*hdrMask, NoShape: !*shape,
+		PingEvery: time.Duration(*pingEvery) * time.Second, NoMask: !*hdrMask, NoShape: noShape, Gaming: *gaming,
 		LegacyMaskFlip: *legacyMaskFlip,
-		Logf:           logf, Hedge: *hedge, FEC: *fecMode == "auto", FECOnLoss: fecOn, FECOffLoss: fecOff, Repair: *repair, FastRtx: *fastRtx,
-		BurstCap: float64(*burstCap) * 1024, RateTune: *rateTune,
+		Logf:           logf, Hedge: *hedge, FEC: fecOnFlag, FECOnLoss: fecOn, FECOffLoss: fecOff, Repair: *repair, FastRtx: *fastRtx,
+		BurstCap: burstBytes, RateTune: *rateTune,
 		MaxPayload: maxPayload, Bond: tm, AllowClients: allowClientPrefixes,
 		ShapeData: shapeFrac, NoiseBps: noiseBpsVal, NoiseFrom: noiseFrom, NoiseTo: noiseTo,
 		WinMax: uint64(*winMax) << 20,
@@ -1637,6 +1667,14 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 						return
 					}
 					speedH(w, r)
+				})
+				gamingH := gamingProbeHandler(tun)
+				mux.HandleFunc("/gamingprobe", func(w http.ResponseWriter, r *http.Request) {
+					if crossSiteRequest(r) {
+						http.Error(w, "cross-site request refused", http.StatusForbidden)
+						return
+					}
+					gamingH(w, r)
 				})
 				relayH := updateRelayHandler(tun)
 				mux.HandleFunc("/update-relay", func(w http.ResponseWriter, r *http.Request) {

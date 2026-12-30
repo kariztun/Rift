@@ -64,7 +64,7 @@ func wireSystem() {
 	p2ShapedSupported = shapedSupportedLive
 	envSystemdRun = systemdRun
 	envLogger = func(tag, msg string) { _ = exec.Command("logger", "-t", tag, msg).Run() }
-	envSpawnClient, p1Speedtest = spawnClient, speedtestLive
+	envSpawnClient, p1Speedtest, p1GamingProbe = spawnClient, speedtestLive, gamingProbeLive
 	timeSleep = func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) }
 	p1AutoHelpers = autoHelpers
 }
@@ -609,4 +609,21 @@ func speedtestLive(mp int, dir string) (bool, float64) {
 		return false, 0
 	}
 	return true, r.MBPerS
+}
+
+func gamingProbeLive(mp, count, intervalMS int) (ok, unsupported bool, avg, maxRtt, jitter, loss float64, why string) {
+	waitSecs := max(20, count*intervalMS/1000+10)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(waitSecs)*time.Second)
+	defer cancel()
+	r, err := fetchGamingProbeCtx(ctx, fmt.Sprintf("127.0.0.1:%d", mp), count, intervalMS)
+	if err != nil {
+		return false, false, 0, 0, 0, 0, err.Error()
+	}
+	if r.Unsupported {
+		return false, true, 0, 0, 0, 0, r.Error
+	}
+	if !r.OK {
+		return false, false, 0, 0, 0, r.LossPct, r.Error
+	}
+	return true, false, r.AvgMS, r.MaxMS, r.JitterMS, r.LossPct, ""
 }

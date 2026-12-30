@@ -29,13 +29,13 @@ func TestBondRuleMatchesEngine(t *testing.T) {
 }
 
 func TestPanelBondRuleMatchesEngine(t *testing.T) {
-	js, err := os.ReadFile("panel/web/jobs.js")
+	js, err := os.ReadFile("panel/web/carriers.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := regexp.MustCompile(`const SOLO=new Set\(\[([^\]]*)\]\)`).FindSubmatch(js)
 	if m == nil {
-		t.Fatal("jobs.js has no const SOLO=new Set([...])")
+		t.Fatal("carriers.js has no const SOLO=new Set([...])")
 	}
 	panel := map[string]bool{}
 	for _, q := range strings.Split(string(m[1]), ",") {

@@ -101,6 +101,9 @@ func TunnelOptions(n string) []Option {
 	add(binVerOK("5.0.0") && !rev, kf)
 	add(binVerOK("3.0.0"), Option{Key: "loss-ceiling", Label: "Slow down on loss", Group: g,
 		Help: "Also lowers the rate on sudden loss. Off by default: on these routes loss is rarely congestion.", Choices: optOnOff})
+	add(true, Option{Key: "gaming", Label: "Gaming mode (anti-desync)", Group: g,
+		Help:    "Prioritizes real-time UDP (short drop-oldest queue), disables padding & batching jitter, caps bursts at 8 KB, and enables sensitive 0.3% FEC. Best with IPIP, GRE, UDP, or Replicate bonding.",
+		Choices: optOnOff})
 
 	g = "Disguise"
 	add(true, Option{Key: "fec", Label: "Error correction", Group: g, Help: "Sends parity when loss rises, so a lost packet is rebuilt instead of sent again. Costs some bandwidth.",
@@ -347,9 +350,8 @@ func ApplySettingsNote(n string, set map[string]string) (string, error) {
 		}
 		if o.BothEnds {
 			needPair = true
-		} else if k != "max-mbps" || !IsPaired(n) {
-			// max-mbps syncs to Kharej when paired so download speed is capped too, but never blocks
-			// unpaired tunnels from saving their own local ceiling.
+		} else if (k != "max-mbps" && k != "gaming") || !IsPaired(n) {
+			// max-mbps and gaming sync to Kharej when paired, without blocking unpaired tunnels.
 			continue
 		}
 		if v == "" {

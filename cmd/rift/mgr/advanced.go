@@ -474,6 +474,9 @@ func advMenu(n string) {
 		add(binVerOK("3.0.0"), advRow{"r", "Loss ceiling", onOffVal("loss-ceiling"), "off", "", g, func() bool {
 			return toggle("loss-ceiling", "Also cuts the rate on sudden loss spikes (the default control reacts to delay only).")
 		}})
+		add(true, advRow{"G", "Gaming mode", onOffVal("gaming"), "off", "", g, func() bool {
+			return toggle("gaming", "Low-latency anti-desync profile: UDP priority, drop-oldest queue, no jitter/batching, 8 KB burst cap, 0.3% FEC.")
+		}})
 
 		g = "Shaping & DPI"
 		add(true, advRow{"f", "FEC", Cfg(n, "fec"), "off", "", g, func() bool {

@@ -1753,6 +1753,8 @@ func orStr(s, def string) string {
 	return def
 }
 
+func TrimmedCarrierLabel(n string) string { return trimmedCarrierLabel(n) }
+
 func trimmedCarrierLabel(n string) string {
 	if !IsAutoKharej(n) || !AutoIsTrimmed(n) {
 		return ""

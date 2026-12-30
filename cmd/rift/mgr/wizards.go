@@ -183,10 +183,10 @@ func pickCarrier(auto bool, head func(io.Writer)) string {
 	add("", "stealth", "ChaCha20 full-stream obfuscated TCP")
 	add("", "sudoku", "key-derived low-entropy printable ASCII codec")
 	add("", "chameleon", "rotates 3 covers on a single port")
-	add("", "gre", "GRE (IP protocol 47); raw IP like icmp, root and Linux only")
-	add("", "ipip", "IP-in-IP (protocol 4); raw IP like icmp, root and Linux only")
-	add("", "gre-tcp", "tcp inside a GRE tunnel that Linux builds; faster than gre with less CPU (5.0.0 both ends)")
-	add("", "ipip-tcp", "tcp inside an IP-in-IP tunnel that Linux builds (5.0.0 both ends)")
+	add("", "gre", "GRE (IP protocol 47); raw IP, great for gaming/de-sync, root and Linux only")
+	add("", "ipip", "IP-in-IP (protocol 4); raw IP, lowest overhead for gaming, root and Linux only")
+	add("", "gre-tcp", "tcp inside a GRE tunnel (bulk downloads, not gaming; 5.0.0 both ends)")
+	add("", "ipip-tcp", "tcp inside an IP-in-IP tunnel (bulk downloads, not gaming; 5.0.0 both ends)")
 	add("m", "more…", "13 shaped carriers · both ends 3.3.0 · single carrier only")
 	h := func(w io.Writer) {
 		head(w)
@@ -262,7 +262,7 @@ func pickReverseCarrier(head func(io.Writer)) string {
 // kharejParams: everything write_server writes (plus the token fields).
 type kharejParams struct {
 	Name, Carrier, Listen, LisIP, Path, SNI, IcmpType, Mbps, FEC string
-	UDPdns                                                       bool
+	UDPdns, Gaming                                               bool
 	Rev                                                          bool
 	IranIP                                                       string
 	Allow                                                        string // "443,53/udp" ("" = any)
@@ -319,6 +319,9 @@ func kharejYML(p kharejParams) string {
 	}
 	if p.FEC == "auto" {
 		b.WriteString("fec: auto\n")
+	}
+	if p.Gaming {
+		b.WriteString("gaming: true\n")
 	}
 	if p.MetricsPort > 0 { // F25: no free port; write no invalid line
 		b.WriteString("metrics: 127.0.0.1:" + strconv.Itoa(p.MetricsPort) + "\n")
@@ -618,7 +621,7 @@ func wizardKharej() bool {
 	p := kharejParams{
 		Name: name, Carrier: cr, Listen: listen, LisIP: lisip, Path: path, SNI: sni,
 		IcmpType: itype, Mbps: mbps, FEC: fec, UDPdns: udpdns, Rev: rev, IranIP: iranip,
-		Allow: allow, MetricsPort: mp, Key: key,
+		Allow: allow, MetricsPort: mp, Key: key, Gaming: NI.Gaming,
 	}
 	atomicWrite(filepath.Join(P.Conf, name+".key"), []byte(key+"\n"), 0o600)
 	atomicWrite(filepath.Join(P.Conf, name+".yml"), []byte(kharejYML(p)), 0o600)
@@ -699,21 +702,22 @@ func askFec(def string) bool {
 
 // iranParams: everything write_client writes.
 type iranParams struct {
-	Name, Carrier, Peer, Key string
-	LegC, LegP               []string // a bond token's per-leg endpoints (M1)
-	Path, SNI                string
-	FakeSNI, FakeMode        string
-	FakeTTL, PoolRot         string
-	PoolBytes, ECH           string
-	Governor, DNSListen      string
-	SrcIP, IcmpType          string
-	Rev                      bool
-	ListenPort               string
-	Extra                    []string // auto-plan extra lines (AT_EXTRA)
-	Bind, Mbps, FEC          string
-	Sessions, Conns, MTU     int // --sessions/--conns/--mtu (0 = unset)
-	MetricsPort              int
-	Maps                     []string
+	Name, Carrier, Peer, Key  string
+	LegC, LegP                []string // a bond token's per-leg endpoints (M1)
+	Path, SNI                 string
+	FakeSNI, FakeMode         string
+	FakeTTL, PoolRot          string
+	PoolBytes, ECH            string
+	Governor, DNSListen       string
+	SrcIP, IcmpType           string
+	Rev                       bool
+	ListenPort                string
+	Extra                     []string // auto-plan extra lines (AT_EXTRA)
+	Bind, Mbps, FEC, BondMode string
+	Gaming                    bool
+	Sessions, Conns, MTU      int // --sessions/--conns/--mtu (0 = unset)
+	MetricsPort               int
+	Maps                      []string
 }
 
 // iranYML: the write_client heredoc, key for key (bash 3656-3695).
@@ -790,6 +794,12 @@ func iranYML(p iranParams) string {
 	}
 	if p.FEC == "auto" {
 		b.WriteString("fec: auto\n")
+	}
+	if p.Gaming {
+		b.WriteString("gaming: true\n")
+	}
+	if p.BondMode != "" && strings.Contains(p.Carrier, "+") && !extraHas(p.Extra, "bond-mode") {
+		b.WriteString("bond-mode: " + p.BondMode + "\n")
 	}
 	// sessions/conns/mtu_line (bash 3750-3774): no default — the engine's auto
 	// value fits the host; a forced value is written only when this engine
@@ -1320,8 +1330,12 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 		PoolRot: poolrot, PoolBytes: poolbytes, ECH: ech, Governor: governor,
 		DNSListen: dnslisten, SrcIP: srcip,
 		IcmpType: orStr(itype, t.Icmp), Rev: t.Rev == "1", ListenPort: rport,
-		Bind: bind, Mbps: mbps, FEC: fec, Sessions: NI.Sessions, Conns: NI.Conns,
+		Bind: bind, Mbps: mbps, FEC: fec, BondMode: NI.BondMode, Gaming: NI.Gaming || atPreset == "gaming" || NI.Test == "gaming",
+		Sessions: NI.Sessions, Conns: NI.Conns,
 		MTU: NI.MTU, MetricsPort: mp, Maps: pe.Maps,
+	}
+	if p.Gaming && strings.Contains(p.Carrier, "+") && p.BondMode == "" {
+		p.BondMode = "replicate"
 	}
 	if path != "" {
 		p.Path = path

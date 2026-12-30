@@ -36,3 +36,23 @@ func TestQuickSecondSampleKeepsTheRate(t *testing.T) {
 		t.Fatalf("rate after a quick third sample = %v, want %v", got, want)
 	}
 }
+
+type streamsBE struct{ fakeBE }
+
+func (streamsBE) Stats(string) (Counters, bool) {
+	return Counters{Alive: true, Streams: 17, Conns: 0}, true
+}
+
+func TestLiveConnsFallsBackToStreamsOnKharej(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.be = streamsBE{}
+	names := s.be.Tunnels()
+	if len(names) == 0 {
+		t.Fatal("the fake backend has no tunnel")
+	}
+	s.sample(time.Now().Add(time.Hour))
+	r := s.live[names[0].Name]
+	if r == nil || r.Conns != 17 || r.Streams != 17 {
+		t.Fatalf("got %+v, want Conns=17 Streams=17", r)
+	}
+}

@@ -7,6 +7,7 @@
 package mgr
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1625,8 +1626,14 @@ func LiveMonitor(out io.Writer) {
 	sel := 0
 	p1Clear()
 	for {
-		p1Clear()
-		monFrame(out, time.Now(), sel)
+		var buf bytes.Buffer
+		monFrame(&buf, time.Now(), sel)
+		if out == Stdout {
+			Frame(&buf)
+		} else {
+			s := strings.ReplaceAll(buf.String(), "\n", "\x1b[K\n")
+			fmt.Fprint(out, "\x1b[?2026h\x1b[?25l\x1b[H"+s+"\x1b[J\x1b[?2026l")
+		}
 		k, err := p1ReadKey()
 		if err != nil {
 			return
