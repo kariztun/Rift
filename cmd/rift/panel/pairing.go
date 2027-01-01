@@ -44,9 +44,21 @@ func (s *Server) apiPairingMake(c *call) {
 	}
 }
 
+var pairCarriers = map[string]bool{
+	"tls": true, "vision": true, "xhttp": true, "udp": true, "tcp": true,
+	"wss": true, "ws": true, "h2": true, "h2c": true, "grpc": true,
+	"stealth": true, "sudoku": true, "chameleon": true, "gre": true,
+	"ipip": true, "icmp": true,
+}
+
+var pairModes = map[string]bool{
+	"": true, "auto": true, "normal": true, "direct": true,
+	"reverse": true, "fast": true, "anti": true, "cdn": true,
+}
+
 // apiKharejAdd: pair this Iran with the Kharej that printed TOKEN.
 func (s *Server) apiKharejAdd(c *call) {
-	var in struct{ Token, Test string }
+	var in struct{ Token, Test, Mode, Carrier, SNI string }
 	if c.json(&in) != nil {
 		c.fail(http.StatusBadRequest, "bad request")
 		return
@@ -56,15 +68,46 @@ func (s *Server) apiKharejAdd(c *call) {
 		c.fail(http.StatusBadRequest, "Paste the pairing token the exit server shows (it starts with rift1:).")
 		return
 	}
-	if !testPresets[in.Test] {
-		c.fail(http.StatusBadRequest, "unknown test preset")
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(in.Test))
+	}
+	car := strings.ToLower(strings.TrimSpace(in.Carrier))
+	if pairCarriers[mode] && car == "" {
+		car, mode = mode, ""
+	}
+	if !pairModes[mode] {
+		c.fail(http.StatusBadRequest, "unknown pairing mode")
+		return
+	}
+	if car != "" && !pairCarriers[car] {
+		c.fail(http.StatusBadRequest, "unknown pairing carrier")
+		return
+	}
+	sni := strings.TrimSpace(in.SNI)
+	if strings.ContainsAny(sni, " \n\t/") || len(sni) > 253 {
+		c.fail(http.StatusBadRequest, "invalid Cloudflare domain")
+		return
+	}
+	if mode == "cdn" && sni == "" {
+		c.fail(http.StatusBadRequest, "Cloudflare domain is required for CDN pairing mode.")
 		return
 	}
 	if s.hostSnapshot().Role == "kharej" {
 		c.fail(http.StatusConflict, "This is an exit server; add exit servers on the entry server.")
 		return
 	}
-	args := []string{"add-kharej", "--token", in.Token, "--yes"}
+	args := []string{"add-kharej", "--token", in.Token}
+	if mode != "" && mode != "auto" && mode != "normal" {
+		args = append(args, "--test", mode)
+	}
+	if car != "" {
+		args = append(args, "--carrier", car)
+	}
+	if sni != "" {
+		args = append(args, "--sni", sni)
+	}
+	args = append(args, "--yes")
 	id, err := s.jobs.run("pair", "Add exit server", c.sess.User, s.be.ManagerArgv(args...))
 	s.jobReply(c, "add kharej", "", id, err)
 }

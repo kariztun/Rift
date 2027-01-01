@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kariztun/rift/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-8b7cff" alt="Release v1.0.1"></a>
+  <a href="https://github.com/kariztun/rift/releases/tag/v1.0.2"><img src="https://img.shields.io/badge/release-v1.0.2-8b7cff" alt="Release v1.0.2"></a>
   <a href="https://github.com/kariztun/rift/actions/workflows/ci.yml"><img src="https://github.com/kariztun/rift/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/go-1.27-38bdf8" alt="Go 1.27">
   <img src="https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-1e293b" alt="Linux amd64 | arm64">
@@ -75,13 +75,13 @@ Self-extracting installers bundle `rift` + `rprobe` with full fresh-install syst
 
 ```bash
 # Fresh install or upgrade (single-daemon default)
-sudo bash rift-v1.0.1-installer-amd64.sh
+sudo bash rift-v1.0.2-installer-amd64.sh
 
 # Keep per-unit mode (do not auto-enable riftd.service)
-sudo bash rift-v1.0.1-installer-amd64.sh --per-unit
+sudo bash rift-v1.0.2-installer-amd64.sh --per-unit
 
 # Roll back to previous binary backup
-sudo bash rift-v1.0.1-installer-amd64.sh --rollback
+sudo bash rift-v1.0.2-installer-amd64.sh --rollback
 ```
 
 Build them locally anytime (along with signed `SHA256SUMS` and `SHA256SUMS.sig`):

@@ -64,7 +64,7 @@ func wireSystem() {
 	p2ShapedSupported = shapedSupportedLive
 	envSystemdRun = systemdRun
 	envLogger = func(tag, msg string) { _ = exec.Command("logger", "-t", tag, msg).Run() }
-	envSpawnClient, p1Speedtest, p1GamingProbe = spawnClient, speedtestLive, gamingProbeLive
+	envSpawnClient, p1Speedtest, p1GamingProbe, p1ConnectCheck = spawnClient, speedtestLive, gamingProbeLive, connectCheckLive
 	timeSleep = func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) }
 	p1AutoHelpers = autoHelpers
 }
@@ -626,4 +626,22 @@ func gamingProbeLive(mp, count, intervalMS int) (ok, unsupported bool, avg, maxR
 		return false, false, 0, 0, 0, r.LossPct, r.Error
 	}
 	return true, false, r.AvgMS, r.MaxMS, r.JitterMS, r.LossPct, ""
+}
+
+// connectCheckLive verifies a newly connected pairing carrier can actually move a 32 KB burst
+// within 5 s, rejecting routes where tiny keepalives pass while payload bursts are dropped.
+func connectCheckLive(mp int) (bool, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r, err := fetchSpeedtestKBCtx(ctx, fmt.Sprintf("127.0.0.1:%d", mp), "down", 32, 1)
+	if err != nil {
+		return false, "data burst stalled"
+	}
+	if !r.OK {
+		if r.Error != "" {
+			return false, r.Error
+		}
+		return false, "data burst stalled"
+	}
+	return true, ""
 }

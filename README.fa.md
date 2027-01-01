@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kariztun/rift/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-8b7cff" alt="Release v1.0.1"></a>
+  <a href="https://github.com/kariztun/rift/releases/tag/v1.0.2"><img src="https://img.shields.io/badge/release-v1.0.2-8b7cff" alt="Release v1.0.2"></a>
   <a href="https://github.com/kariztun/rift/actions/workflows/ci.yml"><img src="https://github.com/kariztun/rift/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/go-1.27-38bdf8" alt="Go 1.27">
   <img src="https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-1e293b" alt="Linux amd64 | arm64">
@@ -75,13 +75,13 @@ bash <(curl -fsSL https://raw.githubusercontent.com/kariztun/rift/main/install.s
 
 ```bash
 # نصب تازه یا آپدیت (پیش‌فرض تک‌پردازه)
-sudo bash rift-v1.0.1-installer-amd64.sh
+sudo bash rift-v1.0.2-installer-amd64.sh
 
 # حفظ حالت per-unit (بدون فعال‌سازی خودکار riftd.service)
-sudo bash rift-v1.0.1-installer-amd64.sh --per-unit
+sudo bash rift-v1.0.2-installer-amd64.sh --per-unit
 
 # بازگشت به نسخه قبلی
-sudo bash rift-v1.0.1-installer-amd64.sh --rollback
+sudo bash rift-v1.0.2-installer-amd64.sh --rollback
 ```
 
 ساخت دستی تمام فایل‌های ریلیز و اینستالرهای آفلاین امضاشده:

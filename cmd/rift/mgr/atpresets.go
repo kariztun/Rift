@@ -45,7 +45,7 @@ func vCarrierKeys(s string) ([]string, bool) {
 
 func atTestOK(p string) bool {
 	switch p {
-	case "all", "normal", "direct", "reverse", "gaming", "fast", "anti", "custom":
+	case "all", "normal", "direct", "reverse", "gaming", "fast", "anti", "cdn", "custom":
 		return true
 	}
 	return false

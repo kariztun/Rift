@@ -298,12 +298,17 @@ func linkTo(host string) string {
 	return ""
 }
 
-// AddKharej makes the hidden pairing link to the Kharej that printed TOK and waits for the pairing (4.5.6:
-// connect-first — tries ICMP, then other direct carriers, then reverse, stopping on the first carrier that
-// connects with no speed test). The test argument is kept for CLI/caller compatibility and ignored.
+// AddKharej makes the hidden pairing link to the Kharej that printed TOK and waits for the pairing
+// (connect-first — tries reliable direct carriers, then icmp, then reverse, verifying data bursts
+// before stopping on a carrier). The test argument selects the pairing mode when provided.
 // A link that already reaches that host is replaced (its token was rotated).
 func AddKharej(tok, test string) (string, error) {
-	_ = test
+	return AddKharejWith(tok, test, "", "")
+}
+
+// AddKharejWith makes the hidden pairing link using optional mode, single-carrier filter, and CDN SNI,
+// retrying across the next carrier when the first connected link fails to answer pairing.
+func AddKharejWith(tok, mode, carrier, sni string) (string, error) {
 	tok = strings.TrimSpace(tok)
 	t, err := ReadToken(tok)
 	if err != nil {
@@ -317,46 +322,114 @@ func AddKharej(tok, test string) (string, error) {
 	}
 	host, _ := SplitHP(strings.SplitN(t.Peer, ",", 2)[0])
 	old := linkTo(host) // replaced only once the new link works: a failed add keeps it
-	name := freeLinkName()
-	lp, err := envRandOpenPort("tcp", nil)
-	if err != nil {
-		return "", fmt.Errorf("no free local port for the link")
+
+	savedMode, savedCar, savedSNI, savedSkip := atConnectMode, atConnectCarrier, atConnectSNI, atConnectSkip
+	atConnectMode = strings.ToLower(strings.TrimSpace(mode))
+	if atConnectMode == "connect" || atConnectMode == "auto" || atConnectMode == "normal" {
+		atConnectMode = ""
 	}
-	if err := writeFile0600(filepath.Join(P.Conf, name+".link"), "iran\n"); err != nil { // hidden from the start
-		return "", err
+	atConnectCarrier = strings.ToLower(strings.TrimSpace(carrier))
+	atConnectSNI = strings.TrimSpace(sni)
+	atConnectSkip = map[string]bool{}
+	defer func() {
+		atConnectMode, atConnectCarrier, atConnectSNI, atConnectSkip = savedMode, savedCar, savedSNI, savedSkip
+	}()
+
+	maxAttempts := 3
+	if atConnectCarrier != "" {
+		maxAttempts = 1
 	}
-	saved, savedNI := NonInteractive, NI
-	NonInteractive = true
-	NI = niOpts{Name: name, Map: strconv.Itoa(lp) + ":1", Bind: "127.0.0.1", Test: "connect", Pick: "best"}
-	// Hold back the hidden link's internal build summary, firewall hints and TUNNEL= line once a carrier connects.
-	// Shown only if building the link fails.
-	held := &holdAfter{w: Stdout, mark: "Connected via "}
-	Stdout = held
-	ok := wizardIranWith(tok, name)
-	Stdout = held.w
-	NonInteractive, NI = saved, savedNI
-	if !ok || !fileExists(filepath.Join(P.Conf, name+".yml")) {
-		held.w.Write(held.buf.Bytes())
-		deleteQuiet(name)
-		return "", fmt.Errorf("no carrier reached %s; check that exit server is up and try again", host)
+
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		name := freeLinkName()
+		lp, err := envRandOpenPort("tcp", nil)
+		if err != nil {
+			return "", fmt.Errorf("no free local port for the link")
+		}
+		if err := writeFile0600(filepath.Join(P.Conf, name+".link"), "iran\n"); err != nil { // hidden from the start
+			return "", err
+		}
+		saved, savedNI := NonInteractive, NI
+		NonInteractive = true
+		NI = niOpts{Name: name, Map: strconv.Itoa(lp) + ":1", Bind: "127.0.0.1", Test: "connect", Pick: "best"}
+		// Hold back the hidden link's internal build summary, firewall hints and TUNNEL= line once a carrier connects.
+		// Shown only if building the link fails.
+		held := &holdAfter{w: Stdout, mark: "Connected via "}
+		Stdout = held
+		ok := wizardIranWith(tok, name)
+		Stdout = held.w
+		NonInteractive, NI = saved, savedNI
+		if !ok || !fileExists(filepath.Join(P.Conf, name+".yml")) {
+			if attempt == 0 {
+				held.w.Write(held.buf.Bytes())
+			}
+			deleteQuiet(name)
+			if lastErr != nil {
+				return "", fmt.Errorf("could not pair with %s: %v", host, lastErr)
+			}
+			return "", fmt.Errorf("no carrier reached %s; check that exit server is up and try again", host)
+		}
+		// the token as key file arms the pairing; the token file marks the tunnel paired (IsPaired)
+		if atomicWrite(filepath.Join(P.Conf, name+".key"), []byte(tok+"\n"), 0o600) != nil ||
+			atomicWrite(filepath.Join(P.Conf, name+".token"), []byte(tok+"\n"), 0o600) != nil {
+			deleteQuiet(name)
+			return "", fmt.Errorf("could not write the link's key")
+		}
+		if !IsReverse(name) && Cfg(name, "latch-port") == "" {
+			_ = SetValue(name, "latch-port", "20443") // Kharej's real port is learned later (scepterLearnLatchPort)
+		}
+		_ = Systemctl("restart", Unit(name))
+
+		waitDur := 25 * time.Second
+		if attempt == maxAttempts-1 {
+			waitDur = 35 * time.Second
+		}
+		err = waitPaired(name, waitDur)
+		if err == nil {
+			if old != "" {
+				deleteQuiet(old)
+			}
+			if ConfGet("side", "") == "" {
+				_ = ConfSet("side", "iran")
+			}
+			return name, nil
+		}
+		if strings.Contains(err.Error(), "another entry server") {
+			if old != "" {
+				deleteQuiet(old)
+			}
+			if ConfGet("side", "") == "" {
+				_ = ConfSet("side", "iran")
+			}
+			return name, err
+		}
+		lastErr = err
+		if attempt < maxAttempts-1 {
+			car := Cfg(name, "carrier")
+			kind := "d"
+			if IsReverse(name) {
+				kind = "r"
+			}
+			if atLastConnectKey != "" {
+				atConnectSkip[atLastConnectKey] = true
+			}
+			if car != "" {
+				atConnectSkip[car+"/"+kind] = true
+			}
+			fmt.Fprintf(Stdout, "  %s did not answer pairing — trying next carrier...\n", orStr(car, "carrier"))
+			deleteQuiet(name)
+			continue
+		}
+		if old != "" {
+			deleteQuiet(old)
+		}
+		if ConfGet("side", "") == "" {
+			_ = ConfSet("side", "iran")
+		}
+		return name, err
 	}
-	// the token as key file arms the pairing; the token file marks the tunnel paired (IsPaired)
-	if atomicWrite(filepath.Join(P.Conf, name+".key"), []byte(tok+"\n"), 0o600) != nil ||
-		atomicWrite(filepath.Join(P.Conf, name+".token"), []byte(tok+"\n"), 0o600) != nil {
-		deleteQuiet(name)
-		return "", fmt.Errorf("could not write the link's key")
-	}
-	if !IsReverse(name) && Cfg(name, "latch-port") == "" {
-		_ = SetValue(name, "latch-port", "20443") // Kharej's real port is learned later (scepterLearnLatchPort)
-	}
-	_ = Systemctl("restart", Unit(name))
-	if old != "" {
-		deleteQuiet(old)
-	}
-	if ConfGet("side", "") == "" {
-		_ = ConfSet("side", "iran")
-	}
-	return name, waitPaired(name, 45*time.Second)
+	return "", lastErr
 }
 
 // waitPaired waits for the link's first management answer: that is the claim on first contact.
@@ -399,7 +472,7 @@ func addKharejCmd() bool {
 		tok = ReplyV
 	}
 	atKeysTTY = !NonInteractive
-	name, err := AddKharej(tok, NI.Test)
+	name, err := AddKharejWith(tok, NI.Test, NI.Carrier, NI.SNI)
 	atKeysTTY = false
 	if name == "" {
 		Err(err.Error())

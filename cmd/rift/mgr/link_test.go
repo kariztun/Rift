@@ -198,16 +198,21 @@ type noopProc struct{}
 
 func (noopProc) Kill() error { return nil }
 
-// autoConnectFirst tries ICMP first, then other direct carriers (skipping udp hop), then reverse carriers,
-// stops immediately on the very first carrier that connects, and NEVER runs a speed test (4.5.6).
+// autoConnectFirst tries reliable direct carriers ahead of icmp (skipping udp hop), then icmp, then reverse
+// carriers, stops immediately on the first carrier that connects (and passes p1ConnectCheck when wired),
+// and NEVER runs a full speed test.
 func TestAutoConnectFirstOrder(t *testing.T) {
-	oldSpawn, oldStats, oldSpeed, oldSleep, oldBusy, oldVer, oldOut := envSpawnClient, p1FetchStats, p1Speedtest, timeSleep, p2PortBusy, engineVer, Stdout
+	oldSpawn, oldStats, oldSpeed, oldCheck, oldSleep, oldBusy, oldVer, oldOut := envSpawnClient, p1FetchStats, p1Speedtest, p1ConnectCheck, timeSleep, p2PortBusy, engineVer, Stdout
+	oldMode, oldCar, oldSNI, oldSkip := atConnectMode, atConnectCarrier, atConnectSNI, atConnectSkip
 	defer func() {
-		envSpawnClient, p1FetchStats, p1Speedtest, timeSleep, p2PortBusy, engineVer, Stdout = oldSpawn, oldStats, oldSpeed, oldSleep, oldBusy, oldVer, oldOut
+		envSpawnClient, p1FetchStats, p1Speedtest, p1ConnectCheck, timeSleep, p2PortBusy, engineVer, Stdout = oldSpawn, oldStats, oldSpeed, oldCheck, oldSleep, oldBusy, oldVer, oldOut
+		atConnectMode, atConnectCarrier, atConnectSNI, atConnectSkip = oldMode, oldCar, oldSNI, oldSkip
 	}()
 	timeSleep = func(int) {}
 	p2PortBusy = func(int, string) bool { return false }
 	engineVer = func() string { return "4.5.6" }
+	p1ConnectCheck = nil
+	atConnectMode, atConnectCarrier, atConnectSNI, atConnectSkip = "", "", "", nil
 	p1Speedtest = func(int, string) (bool, float64) {
 		t.Fatal("pairing connect-first must never run a speed test")
 		return false, 0
@@ -252,31 +257,110 @@ func TestAutoConnectFirstOrder(t *testing.T) {
 		return ch, tried, err
 	}
 
-	// Case 1: ICMP works immediately -> only 1 probe, stops immediately.
-	ch, tried, err := run("icmp")
-	if err != nil || ch.Carrier != "icmp" || ch.Rev != "" {
-		t.Fatalf("icmp: ch=%+v err=%v", ch, err)
+	// Case 1: TLS works immediately -> reliable direct carrier wins first, only 1 probe.
+	ch, tried, err := run("tls")
+	if err != nil || ch.Carrier != "tls" || ch.Rev != "" {
+		t.Fatalf("tls: ch=%+v err=%v", ch, err)
 	}
-	if !slices.Equal(tried, []string{"icmp"}) {
-		t.Fatalf("icmp tried = %v, want [icmp]", tried)
+	if !slices.Equal(tried, []string{"tls"}) {
+		t.Fatalf("tls tried = %v, want [tls]", tried)
 	}
 
-	// Case 2: ICMP & UDP fail, TCP succeeds -> skips udp hop, stops on tcp before tls/reverse.
+	// Case 2: TLS & UDP fail, TCP succeeds -> stops on tcp before icmp/reverse.
 	ch, tried, err = run("tcp")
 	if err != nil || ch.Carrier != "tcp" || ch.Rev != "" {
 		t.Fatalf("tcp: ch=%+v err=%v", ch, err)
 	}
-	if !slices.Equal(tried, []string{"icmp", "udp", "tcp"}) {
-		t.Fatalf("tcp tried = %v, want [icmp udp tcp]", tried)
+	if !slices.Equal(tried, []string{"tls", "udp", "tcp"}) {
+		t.Fatalf("tcp tried = %v, want [tls udp tcp]", tried)
 	}
 
-	// Case 3: all direct carriers fail, tcp reverse succeeds -> falls through direct into reverse.
+	// Case 3: ICMP is only tried after other direct carriers fail, still succeeds as fallback.
+	ch, tried, err = run("icmp")
+	if err != nil || ch.Carrier != "icmp" || ch.Rev != "" {
+		t.Fatalf("icmp: ch=%+v err=%v", ch, err)
+	}
+	if !slices.Equal(tried, []string{"tls", "udp", "tcp", "icmp"}) {
+		t.Fatalf("icmp tried = %v, want [tls udp tcp icmp]", tried)
+	}
+
+	// Case 4: all direct carriers fail, reverse wake knock fires (icmp/udp), then tcp reverse succeeds.
 	ch, tried, err = run("tcp reverse")
 	if err != nil || ch.Carrier != "tcp" || ch.Rev != "1" {
 		t.Fatalf("tcp reverse: ch=%+v err=%v", ch, err)
 	}
-	if !slices.Equal(tried, []string{"icmp", "udp", "tcp", "tls", "icmp reverse", "gre reverse", "tcp reverse"}) {
+	if !slices.Equal(tried, []string{"tls", "udp", "tcp", "icmp", "icmp", "udp", "icmp reverse", "gre reverse", "tcp reverse"}) {
 		t.Fatalf("reverse tried = %v", tried)
+	}
+
+	// Case 5: p1ConnectCheck rejects burst-stalled tls and advances to healthy udp.
+	var tried5 []string
+	var cur5 string
+	var buf5 bytes.Buffer
+	Stdout = &buf5
+	envSpawnClient = func(args []string, _ string) (clientProc, error) {
+		for i := 0; i < len(args); i++ {
+			if args[i] == "-carrier" && i+1 < len(args) {
+				cur5 = args[i+1]
+			}
+		}
+		tried5 = append(tried5, cur5)
+		return noopProc{}, nil
+	}
+	p1FetchStats = func(string) string { return `{"alive":true}` }
+	p1ConnectCheck = func(int) (bool, string) {
+		if cur5 == "tls" {
+			return false, "data burst stalled"
+		}
+		return true, ""
+	}
+	ch, err = autoConnectFirst(tok)
+	if err != nil || ch.Carrier != "udp" || !slices.Equal(tried5, []string{"tls", "udp"}) {
+		t.Fatalf("connect check fallback: ch=%+v tried=%v err=%v", ch, tried5, err)
+	}
+	if !strings.Contains(buf5.String(), "data burst stalled") {
+		t.Errorf("expected stall message in output: %q", buf5.String())
+	}
+
+	// Case 6: mode filtering (reverse, single carrier, cdn with SNI override).
+	p1ConnectCheck = nil
+	atConnectMode = "reverse"
+	autoConnectVariants(tok)
+	for _, v := range av {
+		if v.Kind != "r" {
+			t.Fatalf("reverse mode included non-reverse variant: %+v", v)
+		}
+	}
+
+	atConnectMode, atConnectCarrier = "", "tcp"
+	autoConnectVariants(tok)
+	if len(av) == 0 {
+		t.Fatal("carrier filter tcp returned no variants")
+	}
+	for _, v := range av {
+		if v.Car != "tcp" {
+			t.Fatalf("carrier filter tcp included %+v", v)
+		}
+	}
+
+	atConnectMode, atConnectCarrier, atConnectSNI = "cdn", "", "cf.example.com"
+	autoConnectVariants(tok)
+	if len(av) == 0 {
+		t.Fatal("cdn mode with SNI returned no variants")
+	}
+	for _, v := range av {
+		if v.Kind != "c" || v.SNI != "cf.example.com" {
+			t.Fatalf("cdn mode included unexpected variant: %+v", v)
+		}
+	}
+
+	// Case 7: atConnectSkip excludes failed keys.
+	atConnectMode, atConnectCarrier, atConnectSNI, atConnectSkip = "", "", "", map[string]bool{"tls/d": true}
+	autoConnectVariants(tok)
+	for _, v := range av {
+		if avKey(v) == "tls/d" {
+			t.Fatal("atConnectSkip did not filter tls/d")
+		}
 	}
 }
 

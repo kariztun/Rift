@@ -3017,6 +3017,15 @@ func atProbeRun(i, waitSecs int, measure bool) {
 		return
 	}
 	if !measure {
+		if p1ConnectCheck != nil {
+			ok, why := p1ConnectCheck(mp)
+			if !ok {
+				why = orStr(why, "data burst stalled")
+				ar[i].Why = why
+				fmt.Fprintf(Stdout, "  %s%s connected but %s — trying next...%s\n", YEL, av[i].Label, why, RST)
+				return
+			}
+		}
 		ar[i].OK = true
 		return
 	}
@@ -3079,33 +3088,153 @@ func atWaitForConnect(v variant) int {
 	return 5
 }
 
-// autoConnectVariants builds the connect-first probe order for the hidden pairing link (4.5.6):
-// direct ICMP first, then other direct carriers, then reverse carriers, then anti-censor quick fallback.
+// connectDirectOrder ranks reliable/censorship-resilient direct carriers ahead of icmp
+// for pairing connect-first (icmp stays last as a fallback because ISP burst limits often
+// pass tiny pings while dropping larger packets and bursts).
+var connectDirectOrder = map[string]int{
+	"tls":       1,
+	"vision":    2,
+	"xhttp":     3,
+	"udp":       4,
+	"tcp":       5,
+	"wss":       6,
+	"h2":        7,
+	"grpc":      8,
+	"stealth":   9,
+	"sudoku":    10,
+	"chameleon": 11,
+	"ws":        12,
+	"h2c":       13,
+	"gre":       14,
+	"ipip":      15,
+	"icmp":      99,
+}
+
+func sortConnectDirect(rows []variant) {
+	rank := func(c string) int {
+		if r, ok := connectDirectOrder[c]; ok {
+			return r
+		}
+		return 50
+	}
+	// Stable insertion sort keeps original order among ties.
+	for i := 1; i < len(rows); i++ {
+		cur := rows[i]
+		cr := rank(cur.Car)
+		j := i - 1
+		for j >= 0 && rank(rows[j].Car) > cr {
+			rows[j+1] = rows[j]
+			j--
+		}
+		rows[j+1] = cur
+	}
+}
+
+// autoConnectVariants builds the connect-first probe order for the hidden pairing link:
+// CDN (when configured) -> reliable direct (tls/vision/xhttp/udp/tcp/...) -> icmp -> reverse -> anti-censor fallback,
+// respecting atConnectMode, atConnectCarrier, atConnectSNI, and atConnectSkip.
 func autoConnectVariants(tok Token) {
+	if atConnectSNI != "" {
+		tok.SNI = atConnectSNI
+	}
 	savedPreset := atPreset
 	atPreset = "normal"
 	autoVariants(tok)
 	atPreset = savedPreset
-	// drop udp hop (redundant with plain udp for a single handshake check)
-	kept := av[:0]
+
+	var cdnRows, directRows, revRows []variant
 	for _, v := range av {
 		if avHop(v) != "" {
 			continue
 		}
-		kept = append(kept, v)
+		switch v.Kind {
+		case "c":
+			cdnRows = append(cdnRows, v)
+		case "r":
+			revRows = append(revRows, v)
+		default:
+			directRows = append(directRows, v)
+		}
 	}
-	av = kept
-	// append anti-censor quick at the very end as fallback after direct and reverse
+	sortConnectDirect(directRows)
+
 	d, _ := planSplitShaped(planPart(tok.Auto, "d"), planPart(tok.Auto, "r"))
-	autoVariantsFast(d)
+	var combined []variant
+	switch atConnectMode {
+	case "cdn":
+		if len(cdnRows) == 0 && tok.SNI != "" {
+			em := cdnECHMode()
+			for _, c := range []string{"wss", "xhttp", "grpc", "ws"} {
+				if !carrierOkHere(c) {
+					continue
+				}
+				if binVerOK("2.2.0") && c != "ws" {
+					cdnRows = append(cdnRows, variant{Label: c + " · chrome+ech", Car: c, Kind: "c", Peer: tok.SNI + ":443", SNI: tok.SNI, FP: "chrome", ECH: em})
+				} else {
+					cdnRows = append(cdnRows, variant{Label: c + " via CDN", Car: c, Kind: "c", Peer: tok.SNI + ":443", SNI: tok.SNI})
+				}
+			}
+		}
+		combined = cdnRows
+	case "direct":
+		combined = directRows
+	case "reverse":
+		combined = revRows
+	case "fast":
+		av = nil
+		ar = nil
+		avTok = tok
+		atAddr = hostOf(tok.Peer)
+		autoVariantsFast(d)
+		combined = append([]variant(nil), av...)
+	case "anti":
+		av = nil
+		ar = nil
+		avTok = tok
+		atAddr = hostOf(tok.Peer)
+		autoVariantsAnti(d)
+		combined = append([]variant(nil), av...)
+	default:
+		combined = append(combined, cdnRows...)
+		combined = append(combined, directRows...)
+		combined = append(combined, revRows...)
+		av = nil
+		ar = nil
+		avTok = tok
+		atAddr = hostOf(tok.Peer)
+		autoVariantsFast(d)
+		combined = append(combined, av...)
+	}
+
+	if atConnectCarrier != "" {
+		filtered := combined[:0]
+		for _, v := range combined {
+			if v.Car == atConnectCarrier {
+				filtered = append(filtered, v)
+			}
+		}
+		combined = filtered
+	}
+	if len(atConnectSkip) > 0 {
+		filtered := combined[:0]
+		for _, v := range combined {
+			if atConnectSkip[avKey(v)] {
+				continue
+			}
+			filtered = append(filtered, v)
+		}
+		combined = filtered
+	}
+	av = combined
 	ar = make([]result, len(av))
 }
 
-// autoConnectFirst tries carriers in priority order (ICMP -> direct -> reverse -> anti-censor quick)
-// with zero speed tests and returns immediately on the very first carrier that connects (4.5.6).
+// autoConnectFirst tries carriers in priority order (reliable direct -> icmp -> reverse -> anti-censor quick),
+// verifies data-plane reachability when p1ConnectCheck is wired, and returns on the first working carrier.
 func autoConnectFirst(tok Token) (atChoice, error) {
 	var c atChoice
 	atResetRunState()
+	atLastConnectKey = ""
 	defer func() { atStop = false }()
 	done := func() {}
 	if kd, err := atPrep(tok.Key); err == nil {
@@ -3134,7 +3263,7 @@ func autoConnectFirst(tok Token) (atChoice, error) {
 		}
 		if av[i].Kind == "r" && !kickedRev {
 			kickedRev = true
-			atKickReverse(tok, false)
+			atKickReverse(tok, true)
 		}
 		if h := atCtlPoll(av[i].Label); h != 0 {
 			if h == atCtlStop {
@@ -3157,6 +3286,7 @@ func autoConnectFirst(tok Token) (atChoice, error) {
 			if err != nil {
 				return c, err
 			}
+			atLastConnectKey = avKey(av[i])
 			Ok("Connected via " + ch.Label)
 			return ch, nil
 		}
@@ -3246,6 +3376,14 @@ var (
 // p1Speedtest: one direction of a probe client's built-in speed test; the live
 // form is speedtestLive (sysd.go wiring), the var default keeps tests inert.
 var p1Speedtest = func(mp int, dir string) (ok bool, mbps float64) { return false, 0 }
+var p1ConnectCheck func(mp int) (bool, string)
+var (
+	atConnectMode    string
+	atConnectCarrier string
+	atConnectSNI     string
+	atConnectSkip    map[string]bool
+	atLastConnectKey string
+)
 var p1GamingProbe = func(mp, count, intervalMS int) (ok, unsupported bool, avg, maxRtt, jitter, loss float64, why string) {
 	return false, true, 0, 0, 0, 0, ""
 }

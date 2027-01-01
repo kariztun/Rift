@@ -185,6 +185,29 @@ func fetchSpeedtestCtx(ctx context.Context, metricsAddr, dir string, mb int) (*s
 	return &r, nil
 }
 
+// fetchSpeedtestKBCtx runs a small KB data-plane burst check against /speedtest?kb=N.
+func fetchSpeedtestKBCtx(ctx context.Context, metricsAddr, dir string, kb, streams int) (*speedtestResult, error) {
+	u := fmt.Sprintf("http://%s/speedtest?dir=%s&kb=%d&streams=%d", metricsAddr, dir, kb, streams)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	var r speedtestResult
+	if err := json.Unmarshal(body, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
 type gamingProbeRes struct {
 	OK          bool    `json:"ok"`
 	Unsupported bool    `json:"unsupported"`

@@ -271,14 +271,23 @@ func speedTestHandler(tun *tunnel) http.HandlerFunc {
 		if dir != "up" {
 			dir = "down"
 		}
-		mb, err := strconv.Atoi(r.URL.Query().Get("mb"))
-		if err != nil || mb < 1 {
-			mb = 10
-		}
 		streams := speedTestStreams(r.URL.Query().Get("streams"))
-		mb = min(mb, speedTestMaxMB*streams) // the server's cap is per stream, and mb is split between the streams
+		var size uint64
+		if kbRaw := r.URL.Query().Get("kb"); kbRaw != "" {
+			if kb, kerr := strconv.Atoi(kbRaw); kerr == nil && kb >= 1 && kb <= 1024 {
+				size = uint64(kb) << 10
+			}
+		}
+		if size == 0 {
+			mb, err := strconv.Atoi(r.URL.Query().Get("mb"))
+			if err != nil || mb < 1 {
+				mb = 10
+			}
+			mb = min(mb, speedTestMaxMB*streams) // the server's cap is per stream, and mb is split between the streams
+			size = uint64(mb) << 20
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(runSpeedTest(tun, dir, uint64(mb)<<20, streams, r.Context().Done()))
+		json.NewEncoder(w).Encode(runSpeedTest(tun, dir, size, streams, r.Context().Done()))
 	}
 }
 
